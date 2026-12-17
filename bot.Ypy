@@ -1,7 +1,7 @@
 import os
 import requests
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+TOKEN = os.environ.get("Telome EGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
 
 print(f"TOKEN len: {len(TOKEN)}")
