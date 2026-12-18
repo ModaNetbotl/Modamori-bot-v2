@@ -8,7 +8,7 @@ import mplfinance as mpf
 from datetime import datetime
 import pytz
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN")
+TOKEN = os.environ.get("TELEGRAM_TOKEN") or os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("BOTTOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 
 PAIRS = {
