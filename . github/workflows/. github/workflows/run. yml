@@ -1,7 +1,7 @@
 name: run-bot
+
 on:
   schedule:
-    # Every 15 mins, Mon-Fri, 07:00-21:00 UTC = 08:00-22:00 Lagos
     - cron: '*/15 7-21 * * 1-5'
   workflow_dispatch:
 
@@ -13,8 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - run: python -u bot.py
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: Run bot
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python bot.py
