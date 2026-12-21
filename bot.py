@@ -202,32 +202,68 @@ def make_chart(
     d = df.tail(60).copy()
     buf = io.BytesIO()
     try:
-        mpf.plot(
-            d,
-            type="candle",
-            style="charles",
-            title=pair + " M15 - " + zone_text,
-            ylabel="Price",
-            hlines=dict(
-                hlines=[
-                    zone_lo,
-                    zone_hi,
-                    price,
-                ],
-                colors=[
-                    "#FFC300",
-                    "#FFC300",
-                    "black",
-                ],
-                linestyle=["-", "-", ":"],
-                linewidths=[2, 2, 1],
-            ),
-            savefig=dict(
-                fname=buf,
-                dpi=120,
-                bbox_inches="tight",
-            ),
+        fig, ax = plt.subplots(
+            figsize=(10, 5)
         )
+        ax.set_facecolor("#111111")
+        fig.patch.set_facecolor("#111111")
+        for idx, row in d.iterrows():
+            o = float(row["Open"])
+            c = float(row["Close"])
+            h = float(row["High"])
+            l = float(row["Low"])
+            color = "#26a69a"
+            if c < o:
+                color = "#ef5350"
+            ax.plot(
+                [idx, idx],
+                [l, h],
+                color=color,
+                linewidth=1,
+            )
+            ax.plot(
+                [idx, idx],
+                [o, c],
+                color=color,
+                linewidth=4,
+            )
+        ax.axhline(
+            zone_lo,
+            color="#FFD700",
+            linestyle="--",
+            linewidth=1.5,
+        )
+        ax.axhline(
+            zone_hi,
+            color="#FFD700",
+            linestyle="--",
+            linewidth=1.5,
+        )
+        ax.axhline(
+            price,
+            color="#00BFFF",
+            linestyle=":",
+            linewidth=1,
+        )
+        ax.set_title(
+            pair + " M15 - " + zone_text,
+            color="white",
+            fontsize=12,
+        )
+        ax.tick_params(
+            colors="white",
+            labelsize=8,
+        )
+        ax.grid(True, alpha=0.2)
+        fig.autofmt_xdate()
+        plt.tight_layout()
+        plt.savefig(
+            buf,
+            format="png",
+            dpi=120,
+            facecolor=fig.get_facecolor(),
+        )
+        plt.close(fig)
         buf.seek(0)
     except Exception as e:
         print("chart error:", e)
