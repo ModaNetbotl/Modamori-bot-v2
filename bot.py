@@ -3,7 +3,9 @@ import io
 import requests
 import yfinance as yf
 import pandas as pd
-import mplfinance as mpf
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import pytz
 from datetime import datetime
 
