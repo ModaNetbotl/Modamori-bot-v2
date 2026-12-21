@@ -4,11 +4,17 @@ import yfinance as yf
 import pandas as pd
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
     TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+if not CHAT_ID:
+    CHAT_ID = os.environ.get("CHAT_ID")
 
 LAGOS = ZoneInfo("Africa/Lagos")
 WINDOW_START = 8
@@ -34,16 +40,74 @@ ZONE_WIDTH = 0.08
 def log(msg):
     print(msg, flush=True)
 
-def send_telegram(message):
+def send_text(message):
     if not TOKEN or not CHAT_ID:
         log("No token/chat - cannot send")
         return
     url = "https://api.telegram.org/bot" + TOKEN + "/sendMessage"
     try:
         r = requests.post(url, json={"chat_id": CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=15)
-        log("Telegram send: " + str(r.status_code))
+        log("Telegram text send: " + str(r.status_code))
     except Exception as e:
-        log("Telegram error: " + str(e))
+        log("Telegram text error: " + str(e))
+
+def make_chart(pair_name, df15, zlo, zhi, zt, sprice):
+    try:
+        df = df15.tail(60).copy()
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.set_facecolor("#111111")
+        fig.patch.set_facecolor("#111111")
+        # Candles
+        for idx, row in df.iterrows():
+            o = float(row["Open"])
+            c = float(row["Close"])
+            h = float(row["High"])
+            l = float(row["Low"])
+            color = "#26a69a" if c >= o else "#ef5350"
+            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
+            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
+        # Zone lines - 2 lines only
+        ax.axhline(zlo, color="#FFD700", linestyle="--", linewidth=1.5, label="Zone Low")
+        ax.axhline(zhi, color="#FFD700", linestyle="--", linewidth=1.5, label="Zone High")
+        # Sweep marker
+        if sprice:
+            ax.axhline(sprice, color="#00BFFF", linestyle=":", linewidth=1, label="Sweep")
+        ax.set_title(pair_name + " M15 - " + zt + " Zone", color="white", fontsize=12)
+        ax.tick_params(colors="white", labelsize=8)
+        ax.legend(loc="upper left", fontsize=8)
+        ax.grid(True, alpha=0.2)
+        fig.autofmt_xdate()
+        path = "/tmp/chart_" + pair_name.replace("/", "_") + ".png"
+        plt.tight_layout()
+        plt.savefig(path, dpi=120, facecolor=fig.get_facecolor())
+        plt.close(fig)
+        return path
+    except Exception as e:
+        log("Chart error: " + str(e))
+        return None
+
+def send_with_chart(message, pair_name, df15, zlo, zhi, zt, sprice):
+    # Safety net: if chart fails, send text only
+    path = make_chart(pair_name, df15, zlo, zhi, zt, sprice)
+    if not path:
+        send_text(message)
+        return
+    if not TOKEN or not CHAT_ID:
+        log("No token/chat - cannot send")
+        return
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendPhoto"
+    try:
+        with open(path, "rb") as f:
+            files = {"photo": f}
+            data = {"chat_id": CHAT_ID, "caption": message, "parse_mode": "HTML"}
+            r = requests.post(url, files=files, data=data, timeout=30)
+            log("Telegram photo send: " + str(r.status_code))
+            if r.status_code != 200:
+                log("Photo failed, sending text fallback")
+                send_text(message)
+    except Exception as e:
+        log("Photo error: " + str(e))
+        send_text(message)
 
 def get_data(symbol, interval, period):
     try:
@@ -77,175 +141,4 @@ def find_zones(df):
         h4 = float(df2["High"].iloc[i+2])
         is_low = low < l1 and low < l2
         is_low2 = low < l3 and low < l4
-        is_high = high > h1 and high > h2
-        is_high2 = high > h3 and high > h4
-        if is_low and is_low2:
-            zones.append({"type": "SUPPORT", "price": low})
-        if is_high and is_high2:
-            zones.append({"type": "RESISTANCE", "price": high})
-    return zones
-
-def build_zones(symbol):
-    all_z = []
-    jobs = [("1d", "3mo"), ("1h", "1mo"), ("15m", "5d")]
-    for interval, period in jobs:
-        df = get_data(symbol, interval, period)
-        zs = find_zones(df)
-        for z in zs:
-            all_z.append(z)
-    if not all_z:
-        return []
-    conf = []
-    used = [False] * len(all_z)
-    for i in range(len(all_z)):
-        if used[i]:
-            continue
-        group = [all_z[i]]
-        used[i] = True
-        for j in range(i+1, len(all_z)):
-            if used[j]:
-                continue
-            p1 = all_z[i]["price"]
-            p2 = all_z[j]["price"]
-            diff = abs(p1 - p2) / p1 * 100
-            if diff < 0.15:
-                group.append(all_z[j])
-                used[j] = True
-        if len(group) >= 2:
-            total = 0
-            for g in group:
-                total = total + g["price"]
-            avg = total / len(group)
-            types = [g["type"] for g in group]
-            ztype = max(set(types), key=types.count)
-            conf.append({"type": ztype, "price": avg, "touches": len(group)})
-    conf = sorted(conf, key=lambda x: x["price"])
-    out = []
-    for z in conf:
-        if not out:
-            out.append(z)
-        else:
-            last_p = out[-1]["price"]
-            d = abs(z["price"] - last_p) / z["price"] * 100
-            if d > 0.12:
-                out.append(z)
-    return out
-
-def check_m1(symbol, zone_type):
-    df = get_data(symbol, "1m", "1d")
-    if df is None or len(df) < 3:
-        return False, "No M1 data"
-    last = df.iloc[-1]
-    o = float(last["Open"])
-    c = float(last["Close"])
-    if zone_type == "SUPPORT":
-        if c > o:
-            return True, "M1 bullish close"
-        return False, "M1 not bullish yet"
-    else:
-        if c < o:
-            return True, "M1 bearish close"
-        return False, "M1 not bearish yet"
-
-def check_pair(pair_name, symbol):
-    df15 = get_data(symbol, "15m", "5d")
-    if df15 is None or df15.empty:
-        log(pair_name + " no M15 data - skip")
-        return
-    price = float(df15["Close"].iloc[-1])
-    zones = build_zones(symbol)
-    if not zones:
-        log(pair_name + " no confluence zone - skip")
-        return
-    nearest = min(zones, key=lambda z: abs(z["price"] - price))
-    zp = nearest["price"]
-    zt = nearest["type"]
-    zlo = zp * (1 - ZONE_WIDTH / 100)
-    zhi = zp * (1 + ZONE_WIDTH / 100)
-    dist = abs(price - zp) / price * 100
-    log(pair_name + " price=" + str(round(price, 5)))
-    log(pair_name + " nearest=" + zt + " " + str(round(zlo, 5)) + " - " + str(round(zhi, 5)) + " dist=" + str(round(dist, 3)) + "%")
-    if dist > ZONE_TOL:
-        log(pair_name + " too far, skip")
-        return
-    sweep = False
-    sdir = ""
-    stime = ""
-    sprice = price
-    for i in range(1, 4):
-        if len(df15) < i:
-            break
-        candle = df15.iloc[-i]
-        clow = float(candle["Low"])
-        chigh = float(candle["High"])
-        cclose = float(candle["Close"])
-        if zt == "SUPPORT":
-            if clow < zlo and cclose > zlo:
-                sweep = True
-                sdir = "BUY SWEEP"
-                stime = str(df15.index[-i])
-                sprice = clow
-                break
-        else:
-            if chigh > zhi and cclose < zhi:
-                sweep = True
-                sdir = "SELL SWEEP"
-                stime = str(df15.index[-i])
-                sprice = chigh
-                break
-    if not sweep:
-        log(pair_name + " zone hit but NO sweep - skip")
-        return
-    log(pair_name + " SWEEP FOUND: " + sdir)
-    ok, cmsg = check_m1(symbol, zt)
-    log(pair_name + " M1: " + cmsg)
-    if not ok:
-        msg = "⚠️ <b>GET READY - " + pair_name + "</b>\n\n"
-        msg = msg + "Zone: " + zt + " " + str(round(zlo, 5)) + " - " + str(round(zhi, 5)) + "\n"
-        msg = msg + "Price: " + str(round(price, 5)) + "\n"
-        msg = msg + "Sweep: " + sdir + "\n"
-        msg = msg + "M1: " + cmsg + "\n\n"
-        msg = msg + "Waiting for M1 confirmation."
-        send_telegram(msg)
-        return
-    direction = "BUY"
-    if zt != "SUPPORT":
-        direction = "SELL"
-    if direction == "BUY":
-        sl = zlo * 0.999
-        tp1 = price + (price - sl) * 1.5
-        tp2 = price + (price - sl) * 2.5
-    else:
-        sl = zhi * 1.001
-        tp1 = price - (sl - price) * 1.5
-        tp2 = price - (sl - price) * 2.5
-    msg = "🚀 <b>GO TRADE - " + pair_name + " " + direction + "</b>\n\n"
-    msg = msg + "Zone: " + zt + " " + str(round(zlo, 5)) + " - " + str(round(zhi, 5)) + "\n"
-    msg = msg + "Entry: ~" + str(round(price, 5)) + "\n"
-    msg = msg + "Sweep: " + sdir + "\n"
-    msg = msg + "M1: " + cmsg + "\n"
-    msg = msg + "SL: " + str(round(sl, 5)) + "\n"
-    msg = msg + "TP1: " + str(round(tp1, 5)) + "\n"
-    msg = msg + "TP2: " + str(round(tp2, 5)) + "\n\n"
-    msg = msg + "Manage risk. 1% max."
-    send_telegram(msg)
-    return
-
-def main():
-    now = datetime.now(LAGOS)
-    log("Run at " + now.strftime("%Y-%m-%d %H:%M:%S"))
-    log("S/R Zones + Liquidity Sweep + M1 Confirmation")
-    log("TOKEN found: " + str(bool(TOKEN)) + " CHAT_ID found: " + str(bool(CHAT_ID)))
-    if now.hour < WINDOW_START or now.hour >= WINDOW_END:
-        log("Outside window 8:00-22:00 Lagos. Skipping")
-        return
-    log("Inside window - scanning pairs...")
-    for name, sym in PAIRS.items():
-        try:
-            check_pair(name, sym)
-        except Exception as e:
-            log(name + " error: " + str(e))
-    log("Done.")
-
-if __name__ == "__main__":
-    main()
+        is_high = high > h1 and high >
