@@ -1,23 +1,15 @@
 import os
+import io
 import requests
 import yfinance as yf
 import pandas as pd
+import numpy as np
+import mplfinance as mpf
 from datetime import datetime
-from zoneinfo import ZoneInfo
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+import pytz
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
-if not TOKEN:
-    TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-if not CHAT_ID:
-    CHAT_ID = os.environ.get("CHAT_ID")
-
-LAGOS = ZoneInfo("Africa/Lagos")
-WINDOW_START = 8
-WINDOW_END = 22
+TOKEN = os.environ.get("TELEGRAM_TOKEN") or os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("BOTTOKEN")
+CHAT_ID = os.environ.get("CHAT_ID")
 
 PAIRS = {
     "EUR/USD": "EURUSD=X",
@@ -26,165 +18,197 @@ PAIRS = {
     "AUD/USD": "AUDUSD=X",
     "USD/CAD": "USDCAD=X",
     "NZD/USD": "NZDUSD=X",
-    "USD/CHF": "USDCHF=X",
     "EUR/GBP": "EURGBP=X",
     "EUR/JPY": "EURJPY=X",
     "GBP/JPY": "GBPJPY=X",
     "XAU/USD": "GC=F",
 }
 
-ZONE_TOL = 0.12
-ZONE_WIDTH = 0.08
-
-def log(msg):
-    print(msg, flush=True)
-
-def send_text(message):
+def send_text(msg):
     if not TOKEN or not CHAT_ID:
-        log("No token/chat - cannot send")
+        print("Missing TOKEN/CHAT_ID")
         return
-    url = "https://api.telegram.org/bot" + TOKEN + "/sendMessage"
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     try:
-        r = requests.post(url, json={"chat_id": CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=15)
-        log("Telegram text send: " + str(r.status_code))
+        requests.post(url, data={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=20)
     except Exception as e:
-        log("Telegram text error: " + str(e))
+        print("send_text error", e)
 
-def make_chart(pair_name, df15, zlo, zhi, zt, sprice):
-    try:
-        df = df15.tail(60).copy()
-        fig, ax = plt.subplots(figsize=(10, 5))
-        ax.set_facecolor("#111111")
-        fig.patch.set_facecolor("#111111")
-        for idx, row in df.iterrows():
-            o = float(row["Open"])
-            c = float(row["Close"])
-            h = float(row["High"])
-            l = float(row["Low"])
-            color = "#26a69a" if c >= o else "#ef5350"
-            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
-            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
-        ax.axhline(zlo, color="#FFD700", linestyle="--", linewidth=1.5)
-        ax.axhline(zhi, color="#FFD700", linestyle="--", linewidth=1.5)
-        ax.axhline(sprice, color="#00BFFF", linestyle=":", linewidth=1)
-        ax.set_title(pair_name + " M15 - " + zt + " Zone", color="white", fontsize=12)
-        ax.tick_params(colors="white", labelsize=8)
-        ax.grid(True, alpha=0.2)
-        fig.autofmt_xdate()
-        path = "/tmp/chart_" + pair_name.replace("/", "_") + ".png"
-        plt.tight_layout()
-        plt.savefig(path, dpi=120, facecolor=fig.get_facecolor())
-        plt.close(fig)
-        return path
-    except Exception as e:
-        log("Chart error: " + str(e))
-        return None
-
-def send_with_chart(message, pair_name, df15, zlo, zhi, zt, sprice):
-    path = make_chart(pair_name, df15, zlo, zhi, zt, sprice)
-    if not path:
-        send_text(message)
-        return
+def send_photo(buf, caption):
     if not TOKEN or not CHAT_ID:
-        log("No token/chat - cannot send")
+        print("Missing TOKEN/CHAT_ID")
         return
-    url = "https://api.telegram.org/bot" + TOKEN + "/sendPhoto"
+    url = f"https://api.telegram.org/bot{TOKEN}/sendPhoto"
     try:
-        with open(path, "rb") as f:
-            files = {"photo": f}
-            data = {"chat_id": CHAT_ID, "caption": message, "parse_mode": "HTML"}
-            r = requests.post(url, files=files, data=data, timeout=30)
-            log("Telegram photo send: " + str(r.status_code))
-            if r.status_code != 200:
-                send_text(message)
+        requests.post(url, data={"chat_id": CHAT_ID, "caption": caption, "parse_mode": "HTML"}, files={"photo": ("chart.png", buf, "image/png")}, timeout=30)
     except Exception as e:
-        log("Photo error: " + str(e))
-        send_text(message)
+        print("send_photo error", e)
 
 def get_data(symbol, interval, period):
-    try:
-        df = yf.download(symbol, interval=interval, period=period, progress=False, auto_adjust=True)
-        if df is None or df.empty:
-            return None
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna()
-        return df
-    except Exception as e:
-        log("Download error " + symbol + ": " + str(e))
+    df = yf.download(symbol, interval=interval, period=period, progress=False, auto_adjust=False)
+    if df is None or df.empty:
         return None
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df = df.dropna()
+    return df
 
-def find_zones(df):
+def get_sr_levels(df, lookback=50):
+    if df is None or len(df) < lookback:
+        return []
+    d = df.tail(lookback)
+    low = float(d["Low"].min())
+    high = float(d["High"].max())
+    return [(low, "SUPPORT"), (high, "RESISTANCE")]
+
+def find_confluence(all_levels, tol_pct=0.15):
+    # Returns zones as (zone_lo, zone_hi, type, tfs, count)
+    # zone_lo = lowest level in group, zone_hi = highest level in group = the 2 lines
     zones = []
-    if df is None or len(df) < 60:
-        return zones
-    df2 = df.tail(60)
-    n = len(df2)
-    for i in range(2, n - 2):
-        low = float(df2["Low"].iloc[i])
-        high = float(df2["High"].iloc[i])
-        l1 = float(df2["Low"].iloc[i-1])
-        l2 = float(df2["Low"].iloc[i-2])
-        l3 = float(df2["Low"].iloc[i+1])
-        l4 = float(df2["Low"].iloc[i+2])
-        h1 = float(df2["High"].iloc[i-1])
-        h2 = float(df2["High"].iloc[i-2])
-        h3 = float(df2["High"].iloc[i+1])
-        h4 = float(df2["High"].iloc[i+2])
-        is_low = low < min(l1, l2, l3, l4)
-        is_high = high > max(h1, h2, h3, h4)
-        if is_low:
-            zones.append({"type": "SUPPORT", "price": low})
-        if is_high:
-            zones.append({"type": "RESISTANCE", "price": high})
+    used = set()
+    for i, (p1, t1, tf1) in enumerate(all_levels):
+        if i in used:
+            continue
+        group = [(p1, t1, tf1)]
+        for j, (p2, t2, tf2) in enumerate(all_levels):
+            if j <= i or j in used:
+                continue
+            if tf2 == tf1:
+                continue
+            if abs(p2 - p1) / p1 * 100 <= tol_pct and t2 == t1:
+                group.append((p2, t2, tf2))
+                used.add(j)
+        if len(group) >= 2:
+            prices = [x[0] for x in group]
+            zone_lo = min(prices)
+            zone_hi = max(prices)
+            tfs = "+".join(sorted(set(x[2] for x in group), key=lambda x: ["M30","M15","M5","M2","M1"].index(x) if x in ["M30","M15","M5","M2","M1"] else 99))
+            zones.append((zone_lo, zone_hi, group[0][1], tfs, len(group)))
+            used.add(i)
     return zones
 
-def build_zones(symbol):
-    all_z = []
-    jobs = [("1d", "3mo"), ("1h", "1mo"), ("15m", "5d")]
-    for interval, period in jobs:
-        df = get_data(symbol, interval, period)
-        zs = find_zones(df)
-        for z in zs:
-            all_z.append(z)
-    if not all_z:
-        return []
-    conf = []
-    used = [False] * len(all_z)
-    for i in range(len(all_z)):
-        if used[i]:
-            continue
-        group = [all_z[i]]
-        used[i] = True
-        for j in range(i+1, len(all_z)):
-            if used[j]:
-                continue
-            p1 = all_z[i]["price"]
-            p2 = all_z[j]["price"]
-            diff = abs(p1 - p2) / p1 * 100
-            if diff < 0.15:
-                group.append(all_z[j])
-                used[j] = True
-        if len(group) >= 2:
-            total = 0
-            for g in group:
-                total = total + g["price"]
-            avg = total / len(group)
-            types = [g["type"] for g in group]
-            ztype = max(set(types), key=types.count)
-            conf.append({"type": ztype, "price": avg, "touches": len(group)})
-    conf = sorted(conf, key=lambda x: x["price"])
-    out = []
-    for z in conf:
-        if not out:
-            out.append(z)
-        else:
-            last_p = out[-1]["price"]
-            d = abs(z["price"] - last_p) / z["price"] * 100
-            if d > 0.12:
-                out.append(z)
-    return out
+def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
+    d = df.tail(60).copy()
+    buf = io.BytesIO()
+    try:
+        # ONLY 2 ZONE LINES + current price
+        hlines = [zone_lo, zone_hi, price]
+        colors = ["#FFC300", "#FFC300", "black"]
+        styles = ["-", "-", ":"]
 
-def check_m1(symbol, zone_type):
-    df = get_data(symbol, "1m", "1d")
-    if df is None or len(df
+        mpf.plot(d, type="candle", style="charles",
+                 title=f"{pair} M15 - {zone_text}",
+                 ylabel="Price",
+                 hlines=dict(hlines=hlines, colors=colors, linestyle=styles, linewidths=[2, 2, 1]),
+                 savefig=dict(fname=buf, dpi=120, bbox_inches="tight"))
+        buf.seek(0)
+    except Exception as e:
+        print("chart error", e)
+        return None
+    return buf
+
+def main():
+    tz = pytz.timezone("Africa/Lagos")
+    now = datetime.now(tz)
+    print(f"Run at {now} - S/R Confluence M30/M15/M5/M2/M1, M15 chart, 2 zone lines only")
+    print(f"TOKEN found: {bool(TOKEN)} CHAT_ID found: {bool(CHAT_ID)}")
+
+    for pair, symbol in PAIRS.items():
+        try:
+            df_m30 = get_data(symbol, "30m", "60d")
+            df_m15 = get_data(symbol, "15m", "60d")
+            df_m5 = get_data(symbol, "5m", "60d")
+            df_m2 = get_data(symbol, "2m", "60d")
+            df_m1 = get_data(symbol, "1m", "7d")
+            if df_m15 is None or len(df_m15) < 50:
+                print(f"{pair} no M15 data")
+                continue
+            price = float(df_m15["Close"].iloc[-1])
+
+            all_levels = []
+            for df, tf in [(df_m30, "M30"), (df_m15, "M15"), (df_m5, "M5"), (df_m2, "M2"), (df_m1, "M1")]:
+                if df is None:
+                    continue
+                for lvl, typ in get_sr_levels(df, 50):
+                    all_levels.append((lvl, typ, tf))
+
+            zones = find_confluence(all_levels, tol_pct=0.15)
+            if not zones:
+                print(f"{pair} no confluence zone")
+                continue
+
+            nearest = None
+            nearest_dist = 999999
+            zone_text = ""
+            for zone_lo, zone_hi, typ, tfs, count in zones:
+                mid = (zone_lo + zone_hi) / 2
+                dist = abs(price - mid) / price * 100
+                if dist < nearest_dist:
+                    nearest_dist = dist
+                    nearest = (zone_lo, zone_hi, typ, tfs, count)
+                    zone_text = f"{typ} {zone_lo:.5f} - {zone_hi:.5f} [{tfs} x{count}]"
+
+            print(f"{pair} price={price:.5f} nearest={zone_text} dist={nearest_dist:.3f}%")
+            if nearest_dist > 0.20:
+                print(f"{pair} too far, skip")
+                continue
+
+            zone_lo, zone_hi, zone_type, zone_tfs, zone_count = nearest
+            sweep = False
+            sweep_dir = ""
+            last = df_m15.iloc[-1]
+            if zone_type == "SUPPORT":
+                if float(last["Low"]) < zone_lo and float(last["Close"]) > zone_lo:
+                    sweep = True
+                    sweep_dir = "BUY SWEEP"
+            else:
+                if float(last["High"]) > zone_hi and float(last["Close"]) < zone_hi:
+                    sweep = True
+                    sweep_dir = "SELL SWEEP"
+
+            confirmed = False
+            confirm_dir = ""
+            if sweep:
+                if df_m1 is not None and len(df_m1) >= 3:
+                    c1 = float(df_m1["Close"].iloc[-1])
+                    c3 = float(df_m1["Close"].iloc[-3])
+                    if "BUY" in sweep_dir and c1 > c3:
+                        confirmed = True
+                        confirm_dir = "BUY"
+                    if "SELL" in sweep_dir and c1 < c3:
+                        confirmed = True
+                        confirm_dir = "SELL"
+
+            buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
+
+            if sweep and confirmed:
+                stage = "GO"
+                if confirm_dir == "BUY":
+                    msg = f"🚀 <b>GO TRADE - {pair}</b>\n\nDirection: <b>BUY 🟢</b>\nPrice: {price:.5f}\nZone: {zone_text}\nSweep: YES ✅\nM1 Confirmation: YES ✅\n\nSL: Below sweep low\nTP: Next Resistance"
+                else:
+                    msg = f"🚀 <b>GO TRADE - {pair}</b>\n\nDirection: <b>SELL 🔴</b>\nPrice: {price:.5f}\nZone: {zone_text}\nSweep: YES ✅\nM1 Confirmation: YES ✅\n\nSL: Above sweep high\nTP: Next Support"
+            elif sweep:
+                stage = "SWEEP"
+                msg = f"⚡ <b>SWEEP ALERT - {pair}</b>\n\nDirection: {sweep_dir}\nPrice: {price:.5f}\nZone: {zone_text}\n\nWaiting for M1 confirmation..."
+            else:
+                stage = "READY"
+                if zone_type == "SUPPORT":
+                    dir_txt = "Watch for BUY 🟢"
+                else:
+                    dir_txt = "Watch for SELL 🔴"
+                msg = f"🟡 <b>GET READY - {pair}</b>\n\n{dir_txt}\nPrice: {price:.5f}\nZone: {zone_text}\nDistance: {nearest_dist:.3f}%\n\nConfluence: {zone_tfs}\nWaiting for Sweep + M1 confirmation..."
+            print(f"{pair} {stage}")
+            if stage in ("GO", "READY"):
+                if buf is not None:
+                    send_photo(buf, msg)
+                else:
+                    send_text(msg)
+            else:
+                send_text(msg)
+        except Exception as e:
+            print(f"{pair} error: {e}")
+            continue
+    print("Done")
+
+if __name__ == "__main__":
+    main()
