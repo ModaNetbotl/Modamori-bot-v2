@@ -1,7 +1,4 @@
-requests
 yfinance
 pandas
-numpy
-mplfinance
-six
-pytz
+requests
+matplotlib
