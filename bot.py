@@ -139,6 +139,6 @@ def find_zones(df):
         h2 = float(df2["High"].iloc[i-2])
         h3 = float(df2["High"].iloc[i+1])
         h4 = float(df2["High"].iloc[i+2])
-        is_low = low < l1 and low < l2
-        is_low2 = low < l3 and low < l4
-        is_high = high > h1 and high >
+                is_low = low < min(l1, l2, l3, l4)
+        is_high = high > max(h1, h2, h3, h4)
+        if is_low:
