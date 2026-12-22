@@ -37,51 +37,33 @@ def send_text(msg):
     if not TOKEN or not CHAT_ID:
         print("Missing TOKEN/CHAT_ID")
         return
-    url = (
-        "https://api.telegram.org/bot"
-        + TOKEN
-        + "/sendMessage"
-    )
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendMessage"
     try:
-        r = requests.post(
-            url,
-            data={
-                "chat_id": CHAT_ID,
-                "text": msg,
-                "parse_mode": "HTML",
-            },
-            timeout=20,
-        )
+        r = requests.post(url, data={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=20)
         print("Telegram text:", r.status_code)
     except Exception as e:
         print("send_text error:", e)
+
+def send_voice_alert(text):
+    try:
+        from gtts import gTTS
+        tts = gTTS(text=text, lang='en', slow=False)
+        tts.save("alert.mp3")
+        url = "https://api.telegram.org/bot" + TOKEN + "/sendVoice"
+        with open("alert.mp3", "rb") as audio:
+            requests.post(url, data={"chat_id": CHAT_ID}, files={"voice": audio}, timeout=30)
+        os.remove("alert.mp3")
+        print("Voice sent:", text)
+    except Exception as e:
+        print("Voice failed:", e)
 
 def send_photo(buf, caption):
     if not TOKEN or not CHAT_ID:
         print("Missing TOKEN/CHAT_ID")
         return
-    url = (
-        "https://api.telegram.org/bot"
-        + TOKEN
-        + "/sendPhoto"
-    )
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendPhoto"
     try:
-        r = requests.post(
-            url,
-            data={
-                "chat_id": CHAT_ID,
-                "caption": caption,
-                "parse_mode": "HTML",
-            },
-            files={
-                "photo": (
-                    "chart.png",
-                    buf,
-                    "image/png",
-                )
-            },
-            timeout=30,
-        )
+        r = requests.post(url, data={"chat_id": CHAT_ID, "caption": caption, "parse_mode": "HTML"}, files={"photo": ("chart.png", buf, "image/png")}, timeout=30)
         print("Telegram photo:", r.status_code)
         if r.status_code != 200:
             send_text(caption)
@@ -91,36 +73,19 @@ def send_photo(buf, caption):
 
 def get_data(symbol, interval, period):
     try:
-        df = yf.download(
-            symbol,
-            interval=interval,
-            period=period,
-            progress=False,
-            auto_adjust=True,
-        )
-        if df is None:
+        df = yf.download(symbol, interval=interval, period=period, progress=False, auto_adjust=True)
+        if df is None or df.empty:
             return None
-        if df.empty:
-            return None
-        if isinstance(
-            df.columns, pd.MultiIndex
-        ):
+        if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         df = df.dropna()
         return df
     except Exception as e:
-        print(
-            "Data error",
-            symbol,
-            interval,
-            e,
-        )
+        print("Data error", symbol, interval, e)
         return None
 
 def get_sr_levels(df, lookback=60):
-    if df is None:
-        return []
-    if len(df) < lookback:
+    if df is None or len(df) < lookback:
         return []
     d = df.tail(lookback)
     levels = []
@@ -155,25 +120,19 @@ def find_confluence(all_levels, tol_pct=0.15):
         tf1 = all_levels[i][2]
         group = [all_levels[i]]
         for j in range(len(all_levels)):
-            if j <= i:
-                continue
-            if j in used:
+            if j <= i or j in used:
                 continue
             p2 = all_levels[j][0]
             t2 = all_levels[j][1]
             tf2 = all_levels[j][2]
-            if tf2 == tf1:
-                continue
-            if t2 != t1:
+            if tf2 == tf1 or t2 != t1:
                 continue
             diff = abs(p2 - p1) / p1 * 100
             if diff <= tol_pct:
                 group.append(all_levels[j])
                 used.add(j)
         if len(group) >= 2:
-            prices = []
-            for g in group:
-                prices.append(g[0])
+            prices = [g[0] for g in group]
             zone_lo = min(prices)
             zone_hi = max(prices)
             tfs = []
@@ -181,32 +140,15 @@ def find_confluence(all_levels, tol_pct=0.15):
                 if g[2] not in tfs:
                     tfs.append(g[2])
             tfs_txt = "+".join(tfs)
-            zones.append(
-                (
-                    zone_lo,
-                    zone_hi,
-                    t1,
-                    tfs_txt,
-                    len(group),
-                )
-            )
+            zones.append((zone_lo, zone_hi, t1, tfs_txt, len(group)))
             used.add(i)
     return zones
 
-def make_chart(
-    df,
-    pair,
-    zone_text,
-    price,
-    zone_lo,
-    zone_hi,
-):
+def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
     d = df.tail(60).copy()
     buf = io.BytesIO()
     try:
-        fig, ax = plt.subplots(
-            figsize=(10, 5)
-        )
+        fig, ax = plt.subplots(figsize=(10, 5))
         ax.set_facecolor("#111111")
         fig.patch.set_facecolor("#111111")
         for idx, row in d.iterrows():
@@ -214,57 +156,18 @@ def make_chart(
             c = float(row["Close"])
             h = float(row["High"])
             l = float(row["Low"])
-            color = "#26a69a"
-            if c < o:
-                color = "#ef5350"
-            ax.plot(
-                [idx, idx],
-                [l, h],
-                color=color,
-                linewidth=1,
-            )
-            ax.plot(
-                [idx, idx],
-                [o, c],
-                color=color,
-                linewidth=4,
-            )
-        ax.axhline(
-            zone_lo,
-            color="#FFD700",
-            linestyle="--",
-            linewidth=1.5,
-        )
-        ax.axhline(
-            zone_hi,
-            color="#FFD700",
-            linestyle="--",
-            linewidth=1.5,
-        )
-        ax.axhline(
-            price,
-            color="#00BFFF",
-            linestyle=":",
-            linewidth=1,
-        )
-        ax.set_title(
-            pair + " M15 - " + zone_text,
-            color="white",
-            fontsize=12,
-        )
-        ax.tick_params(
-            colors="white",
-            labelsize=8,
-        )
+            color = "#26a69a" if c >= o else "#ef5350"
+            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
+            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
+        ax.axhline(zone_lo, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(zone_hi, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(price, color="#00BFFF", linestyle=":", linewidth=1)
+        ax.set_title(pair + " M15 - " + zone_text, color="white", fontsize=12)
+        ax.tick_params(colors="white", labelsize=8)
         ax.grid(True, alpha=0.2)
         fig.autofmt_xdate()
         plt.tight_layout()
-        plt.savefig(
-            buf,
-            format="png",
-            dpi=120,
-            facecolor=fig.get_facecolor(),
-        )
+        plt.savefig(buf, format="png", dpi=120, facecolor=fig.get_facecolor())
         plt.close(fig)
         buf.seek(0)
     except Exception as e:
@@ -286,6 +189,7 @@ def main():
     if now.hour >= END_HOUR:
         print("Too late - skip")
         return
+    is_top_of_hour = now.minute < 15
     for pair, symbol in PAIRS.items():
         try:
             print("Analysing", pair)
@@ -293,32 +197,17 @@ def main():
             df_m15 = get_data(symbol, "15m", "60d")
             df_m5 = get_data(symbol, "5m", "5d")
             df_m1 = get_data(symbol, "1m", "1d")
-            if df_m15 is None:
+            if df_m15 is None or len(df_m15) < 50:
                 print(pair, "no M15")
                 continue
-            if len(df_m15) < 50:
-                print(pair, "no M15")
-                continue
-            price = float(
-                df_m15["Close"].iloc[-1]
-            )
+            price = float(df_m15["Close"].iloc[-1])
             all_levels = []
-            for df, tf in [
-                (df_m30, "M30"),
-                (df_m15, "M15"),
-                (df_m5, "M5"),
-                (df_m1, "M1"),
-            ]:
+            for df, tf in [(df_m30, "M30"), (df_m15, "M15"), (df_m5, "M5"), (df_m1, "M1")]:
                 if df is None:
                     continue
                 for lvl, typ in get_sr_levels(df, 60):
-                    all_levels.append(
-                        (lvl, typ, tf)
-                    )
-            zones = find_confluence(
-                all_levels,
-                tol_pct=0.15,
-            )
+                    all_levels.append((lvl, typ, tf))
+            zones = find_confluence(all_levels, tol_pct=0.15)
             if not zones:
                 print(pair, "no confluence")
                 continue
@@ -326,44 +215,20 @@ def main():
             nearest_dist = 999999
             zone_text = ""
             for z in zones:
-                zone_lo = z[0]
-                zone_hi = z[1]
-                typ = z[2]
-                tfs = z[3]
-                count = z[4]
+                zone_lo, zone_hi, typ, tfs, count = z
                 mid = (zone_lo + zone_hi) / 2
                 dist = abs(price - mid) / price * 100
                 if dist < nearest_dist:
                     nearest_dist = dist
                     nearest = z
-                    zone_text = (
-                        typ
-                        + " "
-                        + f"{zone_lo:.5f}"
-                        + " - "
-                        + f"{zone_hi:.5f}"
-                        + " ["
-                        + tfs
-                        + " x"
-                        + str(count)
-                        + "]"
-                    )
-            print(
-                pair,
-                "price",
-                f"{price:.5f}",
-                "nearest",
-                zone_text,
-                "dist",
-                f"{nearest_dist:.3f}%",
-            )
+                    zone_text = typ + " " + f"{zone_lo:.5f}" + " - " + f"{zone_hi:.5f}" + " [" + tfs + " x" + str(count) + "]"
+            print(pair, "price", f"{price:.5f}", "nearest", zone_text, "dist", f"{nearest_dist:.3f}%")
             if nearest_dist > 0.20:
                 print(pair, "too far")
                 continue
             zone_lo = nearest[0]
             zone_hi = nearest[1]
             zone_type = nearest[2]
-            zone_tfs = nearest[3]
             sweep = False
             sweep_dir = ""
             sweep_price = price
@@ -373,46 +238,29 @@ def main():
                 chigh = float(candle["High"])
                 cclose = float(candle["Close"])
                 if zone_type == "SUPPORT":
-                    if clow < zone_lo:
-                        if cclose > zone_lo:
-                            sweep = True
-                            sweep_dir = "BUY SWEEP"
-                            sweep_price = clow
-                            break
+                    if clow < zone_lo and cclose > zone_lo:
+                        sweep = True
+                        sweep_dir = "BUY SWEEP"
+                        sweep_price = clow
+                        break
                 else:
-                    if chigh > zone_hi:
-                        if cclose < zone_hi:
-                            sweep = True
-                            sweep_dir = "SELL SWEEP"
-                            sweep_price = chigh
-                            break
+                    if chigh > zone_hi and cclose < zone_hi:
+                        sweep = True
+                        sweep_dir = "SELL SWEEP"
+                        sweep_price = chigh
+                        break
             confirmed = False
             confirm_dir = ""
-            if sweep:
-                if df_m1 is not None:
-                    if len(df_m1) >= 3:
-                        c1 = float(
-                            df_m1["Close"].iloc[-1]
-                        )
-                        c3 = float(
-                            df_m1["Close"].iloc[-3]
-                        )
-                        if "BUY" in sweep_dir:
-                            if c1 > c3:
-                                confirmed = True
-                                confirm_dir = "BUY"
-                        if "SELL" in sweep_dir:
-                            if c1 < c3:
-                                confirmed = True
-                                confirm_dir = "SELL"
-            buf = make_chart(
-                df_m15,
-                pair,
-                zone_text,
-                price,
-                zone_lo,
-                zone_hi,
-            )
+            if sweep and df_m1 is not None and len(df_m1) >= 3:
+                c1 = float(df_m1["Close"].iloc[-1])
+                c3 = float(df_m1["Close"].iloc[-3])
+                if "BUY" in sweep_dir and c1 > c3:
+                    confirmed = True
+                    confirm_dir = "BUY"
+                if "SELL" in sweep_dir and c1 < c3:
+                    confirmed = True
+                    confirm_dir = "SELL"
+            buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
             if sweep and confirmed:
                 stage = "GO"
                 if confirm_dir == "BUY":
@@ -420,81 +268,24 @@ def main():
                     risk = price - sl
                     tp1 = price + risk * 1.5
                     tp2 = price + risk * 2.5
-                    msg = (
-                        "🚀 <b>GO TRADE - "
-                        + pair
-                        + " BUY 🟢</b>\n\n"
-                        + "Price: "
-                        + f"{price:.5f}\n"
-                        + "Zone: "
-                        + zone_text
-                        + "\nSweep: YES ✅\n"
-                        + "M1: YES ✅\n"
-                        + "SL: "
-                        + f"{sl:.5f}\n"
-                        + "TP1: "
-                        + f"{tp1:.5f}\n"
-                        + "TP2: "
-                        + f"{tp2:.5f}\n\n"
-                        + "Risk 1% max."
-                    )
+                    msg = "🚀 <b>GO TRADE - " + pair + " BUY 🟢</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
                 else:
                     sl = sweep_price * 1.001
                     risk = sl - price
                     tp1 = price - risk * 1.5
                     tp2 = price - risk * 2.5
-                    msg = (
-                        "🚀 <b>GO TRADE - "
-                        + pair
-                        + " SELL 🔴</b>\n\n"
-                        + "Price: "
-                        + f"{price:.5f}\n"
-                        + "Zone: "
-                        + zone_text
-                        + "\nSweep: YES ✅\n"
-                        + "M1: YES ✅\n"
-                        + "SL: "
-                        + f"{sl:.5f}\n"
-                        + "TP1: "
-                        + f"{tp1:.5f}\n"
-                        + "TP2: "
-                        + f"{tp2:.5f}\n\n"
-                        + "Risk 1% max."
-                    )
+                    msg = "🚀 <b>GO TRADE - " + pair + " SELL 🔴</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
             elif sweep:
                 stage = "SWEEP"
-                msg = (
-                    "⚡ <b>SWEEP ALERT - "
-                    + pair
-                    + "</b>\n\n"
-                    + "Direction: "
-                    + sweep_dir
-                    + "\nPrice: "
-                    + f"{price:.5f}\n"
-                    + "Zone: "
-                    + zone_text
-                    + "\n\nWaiting for M1..."
-                )
+                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1..."
             else:
                 stage = "READY"
-                if zone_type == "SUPPORT":
-                    dir_txt = "Watch for BUY 🟢"
-                else:
-                    dir_txt = "Watch for SELL 🔴"
-                msg = (
-                    "🟡 <b>GET READY - "
-                    + pair
-                    + "</b>\n\n"
-                    + dir_txt
-                    + "\nPrice: "
-                    + f"{price:.5f}\n"
-                    + "Zone: "
-                    + zone_text
-                    + "\nDistance: "
-                    + f"{nearest_dist:.3f}%\n\n"
-                    + "Waiting for Sweep + M1..."
-                )
+                dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
+                msg = "🟡 <b>GET READY - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\nWaiting for Sweep + M1..."
             print(pair, stage)
+            if stage in ("READY", "SWEEP") and not is_top_of_hour:
+                print(pair, stage, "repeat - skip, not top of hour")
+                continue
             if stage in ("GO", "READY"):
                 if buf is not None:
                     send_photo(buf, msg)
@@ -502,6 +293,9 @@ def main():
                     send_text(msg)
             else:
                 send_text(msg)
+            if stage == "GO":
+                trade_dir = "BUY" if zone_type == "SUPPORT" else "SELL"
+                send_voice_alert(f"GO TRADE, {pair}, {trade_dir}")
         except Exception as e:
             print(pair, "error:", e)
             continue
