@@ -3,10 +3,18 @@ import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-# --- CONFIG ---
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
-API_KEY = os.environ["TWELVEDATA_API_KEY"]
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN") or os.getenv("BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID")
+API_KEY = (
+    os.getenv("TWELVEDATA_API_KEY")
+    or os.getenv("TWELVE_DATA_API_KEY")
+    or os.getenv("TWELVEDATA_KEY")
+    or os.getenv("TWELVE_API_KEY")
+    or os.getenv("API_KEY")
+)
+
+if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID or not API_KEY:
+    raise Exception("Missing secret: check env names in .github/workflows yml file")
 
 LAGOS = ZoneInfo("Africa/Lagos")
 
@@ -27,7 +35,6 @@ def send_telegram(text):
     }, timeout=20)
 
 def send_voice(text):
-    # Uses Telegram voice via gTTS if available, otherwise skips safely
     try:
         from gtts import gTTS
         tts = gTTS(text=text, lang="en")
@@ -52,16 +59,12 @@ def get_candles(symbol, interval, outputsize=100):
     if "values" not in data:
         print(symbol, interval, data)
         return []
-    # oldest -> newest
     return list(reversed(data["values"]))
 
 def find_zones(candles):
-    # Simple swing support / resistance from recent highs and lows
     highs = [float(c["high"]) for c in candles[-50:]]
     lows = [float(c["low"]) for c in candles[-50:]]
-    resistance = max(highs)
-    support = min(lows)
-    return support, resistance
+    return min(lows), max(highs)
 
 def check_pair(pair):
     now = now_lagos()
@@ -76,14 +79,12 @@ def check_pair(pair):
         return
 
     price = float(m1[-1]["close"])
-
     zones = []
     for candles in [m30, m15, m5]:
-        s, r = find_zones(candles)
-        zones.append(("SUPPORT", s))
-        zones.append(("RESISTANCE", r))
+        support, resistance = find_zones(candles)
+        zones.append(("SUPPORT", support))
+        zones.append(("RESISTANCE", resistance))
 
-    # Confluence: 2+ zones within 0.10% of each other
     for zone_type, level in zones:
         confluence = sum(
             1 for t, l in zones
@@ -94,7 +95,6 @@ def check_pair(pair):
 
         distance_pct = abs(price - level) / level * 100
 
-        # --- GET READY: only top of hour ---
         if distance_pct <= 0.20 and is_top_of_hour:
             send_telegram(
                 f"🟡 GET READY - {pair}\n"
@@ -108,9 +108,7 @@ def check_pair(pair):
             print(f"READY sent {pair}")
             return
 
-        # --- SWEEP + GO TRADE ---
         last_m1 = m1[-1]
-        prev_m1 = m1[-2]
         m1_open = float(last_m1["open"])
         m1_close = float(last_m1["close"])
         m1_low = float(last_m1["low"])
@@ -119,17 +117,13 @@ def check_pair(pair):
         direction = None
         sweep_level = None
 
-        if zone_type == "SUPPORT":
-            # Swept below support, closed back above, bullish M1
-            if m1_low < level and m1_close > level and m1_close > m1_open:
-                direction = "BUY"
-                sweep_level = m1_low
+        if zone_type == "SUPPORT" and m1_low < level and m1_close > level and m1_close > m1_open:
+            direction = "BUY"
+            sweep_level = m1_low
 
-        if zone_type == "RESISTANCE":
-            # Swept above resistance, closed back below, bearish M1
-            if m1_high > level and m1_close < level and m1_close < m1_open:
-                direction = "SELL"
-                sweep_level = m1_high
+        if zone_type == "RESISTANCE" and m1_high > level and m1_close < level and m1_close < m1_open:
+            direction = "SELL"
+            sweep_level = m1_high
 
         if direction:
             entry = price
@@ -148,7 +142,6 @@ def check_pair(pair):
                 continue
 
             trigger_time = now_lagos()
-
             msg = (
                 f"🚀 GO TRADE - {pair}\n"
                 f"⏰ Triggered: {trigger_time.strftime('%I:%M:%S %p WAT')}\n"
@@ -162,7 +155,6 @@ def check_pair(pair):
                 f"Confluence: {confluence} timeframes\n"
                 f"Risk: 1% max"
             )
-
             send_telegram(msg)
             send_voice(f"GO TRADE, {pair.replace('/', ' ')}, {direction}")
             print(f"GO sent {pair} {direction} at {trigger_time}")
@@ -171,21 +163,17 @@ def check_pair(pair):
 def main():
     now = now_lagos()
     print(f"Run started: {now.strftime('%a %d %b %Y %I:%M:%S %p WAT')}")
-
-    # Monday=0 to Friday=4, 8am - 10pm Lagos
     if now.weekday() > 4:
         print("Weekend, skipping")
         return
     if not (8 <= now.hour < 22):
         print("Outside trading hours, skipping")
         return
-
     for pair in PAIRS:
         try:
             check_pair(pair)
         except Exception as e:
             print(f"Error {pair}: {e}")
-
     print("Run finished")
 
 if __name__ == "__main__":
