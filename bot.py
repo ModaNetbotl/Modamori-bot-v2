@@ -270,13 +270,13 @@ def main():
                     risk = price - sl
                     tp1 = price + risk * 1.5
                     tp2 = price + risk * 2.5
-                    msg = "🚀 <b>GO TRADE - " + pair + " BUY 🟢</b>\n⏰ Triggered: " + time_txt + "\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
+                    msg = "🚀 <b>GO TRADE - " + pair + " BUY 🟢</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
                 else:
                     sl = sweep_price * 1.001
                     risk = sl - price
                     tp1 = price - risk * 1.5
                     tp2 = price - risk * 2.5
-                    msg = "🚀 <b>GO TRADE - " + pair + " SELL 🔴</b>\n⏰ Triggered: " + time_txt + "\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
+                    msg = "🚀 <b>GO TRADE - " + pair + " SELL 🔴</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
             elif sweep:
                 stage = "SWEEP"
                 msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1..."
