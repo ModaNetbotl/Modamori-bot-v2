@@ -7,7 +7,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pytz
-from datetime import datetime
+from datetime import datetime, timedelta
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
@@ -144,6 +144,43 @@ def find_confluence(all_levels, tol_pct=0.15):
             used.add(i)
     return zones
 
+def candle_parts(row):
+    o = float(row["Open"])
+    c = float(row["Close"])
+    h = float(row["High"])
+    l = float(row["Low"])
+    body = abs(c - o)
+    rng = h - l
+    return o, c, h, l, body, rng
+
+def detect_candle_confirmation(df, direction):
+    if df is None or len(df) < 5:
+        return None
+    o5, c5, h5, l5, b5, r5 = candle_parts(df.iloc[-5])
+    o4, c4, h4, l4, b4, r4 = candle_parts(df.iloc[-4])
+    o3, c3, h3, l3, b3, r3 = candle_parts(df.iloc[-3])
+    o2, c2, h2, l2, b2, r2 = candle_parts(df.iloc[-2])
+    o1, c1, h1, l1, b1, r1 = candle_parts(df.iloc[-1])
+    if direction == "BUY":
+        if c4 < o4 and r3 > 0 and b3 <= r3 * 0.10 and c2 > o2 and c1 > o1:
+            return "Morning Star Doji"
+        if c3 < o3 and r2 > 0 and b2 <= r2 * 0.10 and c1 > o1 and c1 > (o3 + c3) / 2:
+            return "Morning Star Doji"
+        if c4 < o4 and b3 < b4 and b2 < b4 and c1 > o1 and c1 > max(o3, c3, o2, c2) and b1 > b3 and b1 > b2:
+            return "Bullish Engulfing after Base"
+        if c2 < o2 and c1 > o1 and o1 <= c2 and c1 >= o2:
+            return "Bullish Engulfing"
+    else:
+        if c4 > o4 and r3 > 0 and b3 <= r3 * 0.10 and c2 < o2 and c1 < o1:
+            return "Evening Star Doji"
+        if c3 > o3 and r2 > 0 and b2 <= r2 * 0.10 and c1 < o1 and c1 < (o3 + c3) / 2:
+            return "Evening Star Doji"
+        if c4 > o4 and b3 < b4 and b2 < b4 and c1 < o1 and c1 < min(o3, c3, o2, c2) and b1 > b3 and b1 > b2:
+            return "Bearish Engulfing after Base"
+        if c2 > o2 and c1 < o1 and o1 >= c2 and c1 <= o2:
+            return "Bearish Engulfing"
+    return None
+
 def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
     d = df.tail(60).copy()
     buf = io.BytesIO()
@@ -231,7 +268,6 @@ def main():
             zone_type = nearest[2]
             sweep = False
             sweep_dir = ""
-            sweep_price = price
             for k in range(1, 4):
                 candle = df_m15.iloc[-k]
                 clow = float(candle["Low"])
@@ -241,49 +277,37 @@ def main():
                     if clow < zone_lo and cclose > zone_lo:
                         sweep = True
                         sweep_dir = "BUY SWEEP"
-                        sweep_price = clow
                         break
                 else:
                     if chigh > zone_hi and cclose < zone_hi:
                         sweep = True
                         sweep_dir = "SELL SWEEP"
-                        sweep_price = chigh
                         break
-            confirmed = False
             confirm_dir = ""
-            if sweep and df_m1 is not None and len(df_m1) >= 3:
-                c1 = float(df_m1["Close"].iloc[-1])
-                c3 = float(df_m1["Close"].iloc[-3])
-                if "BUY" in sweep_dir and c1 > c3:
-                    confirmed = True
-                    confirm_dir = "BUY"
-                if "SELL" in sweep_dir and c1 < c3:
-                    confirmed = True
-                    confirm_dir = "SELL"
+            if sweep:
+                confirm_dir = "BUY" if "BUY" in sweep_dir else "SELL"
+            candle_pattern = None
+            if sweep and confirm_dir:
+                candle_pattern = detect_candle_confirmation(df_m1, confirm_dir)
+            confirmed = candle_pattern is not None
+            print(pair, "sweep", sweep, "M1 candle", candle_pattern)
             buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
             if sweep and confirmed:
                 stage = "GO"
                 trigger_time = datetime.now(TIMEZONE)
+                expiry_time = trigger_time + timedelta(minutes=5)
                 time_txt = trigger_time.strftime("%I:%M:%S %p WAT - %a, %d %b %Y")
-                if confirm_dir == "BUY":
-                    sl = sweep_price * 0.999
-                    risk = price - sl
-                    tp1 = price + risk * 1.5
-                    tp2 = price + risk * 2.5
-                    msg = "🚀 <b>GO TRADE - " + pair + " BUY 🟢</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
-                else:
-                    sl = sweep_price * 1.001
-                    risk = sl - price
-                    tp1 = price - risk * 1.5
-                    tp2 = price - risk * 2.5
-                    msg = "🚀 <b>GO TRADE - " + pair + " SELL 🔴</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nM1: YES ✅\nSL: " + f"{sl:.5f}\nTP1: " + f"{tp1:.5f}\nTP2: " + f"{tp2:.5f}\n\nRisk 1% max."
+                expiry_txt = expiry_time.strftime("%I:%M %p")
+                need_txt = "ABOVE" if confirm_dir == "BUY" else "BELOW"
+                arrow = "🟢" if confirm_dir == "BUY" else "🔴"
+                msg = "🚀 <b>GO TRADE - " + pair + " " + confirm_dir + " " + arrow + "</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nEntry: NOW, skip if more than 1 minute late\nExpiry: 5 minutes, approx " + expiry_txt + " if you enter now\nStake: $1\nPayout: 75%, profit $0.75 if win\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nCandle M1: " + candle_pattern + " ✅\n\nYou need price " + need_txt + " your entry price at expiry.\nStop for today after 2 losses."
             elif sweep:
                 stage = "SWEEP"
-                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1..."
+                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1 confirmation candle..."
             else:
                 stage = "READY"
                 dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
-                msg = "🟡 <b>GET READY - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\nWaiting for Sweep + M1..."
+                msg = "🟡 <b>GET READY - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\nWaiting for Sweep + M1 Candle..."
             print(pair, stage)
             if stage in ("READY", "SWEEP") and not is_top_of_hour:
                 print(pair, stage, "repeat - skip, not top of hour")
@@ -296,8 +320,7 @@ def main():
             else:
                 send_text(msg)
             if stage == "GO":
-                trade_dir = "BUY" if zone_type == "SUPPORT" else "SELL"
-                send_voice_alert(f"GO TRADE, {pair}, {trade_dir}")
+                send_voice_alert(f"GO TRADE, {pair}, {confirm_dir}")
         except Exception as e:
             print(pair, "error:", e)
             continue
