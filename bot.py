@@ -226,7 +226,8 @@ def main():
     if now.hour >= END_HOUR:
         print("Too late - skip")
         return
-    is_top_of_hour = now.minute < 15
+    # With 5-min runs, only warn once per hour to avoid spam
+    is_top_of_hour = now.minute < 5
     for pair, symbol in PAIRS.items():
         try:
             print("Analysing", pair)
@@ -284,14 +285,26 @@ def main():
                         sweep_dir = "SELL SWEEP"
                         break
             if not sweep:
-                print(pair, "no sweep - silent")
+                # Useful early warning: very close + moving towards zone
+                moving_towards = False
+                if df_m1 is not None and len(df_m1) >= 6:
+                    price_5m_ago = float(df_m1["Close"].iloc[-6])
+                    if zone_type == "SUPPORT" and price > zone_hi and price < price_5m_ago:
+                        moving_towards = True
+                    if zone_type == "RESISTANCE" and price < zone_lo and price > price_5m_ago:
+                        moving_towards = True
+                print(pair, "no sweep, dist", f"{nearest_dist:.3f}%", "moving_towards", moving_towards)
+                if nearest_dist <= 0.05 and moving_towards and is_top_of_hour:
+                    dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
+                    msg = "👀 <b>APPROACHING - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\n<b>DO NOT ENTER.</b> Open this pair, set $1 and 5 minutes, wait for SWEEP."
+                    send_text(msg)
+                    print(pair, "APPROACHING sent")
                 continue
             confirm_dir = "BUY" if "BUY" in sweep_dir else "SELL"
             candle_pattern = detect_candle_confirmation(df_m1, confirm_dir)
             confirmed = candle_pattern is not None
             print(pair, "sweep", sweep, "M1 candle", candle_pattern)
             if confirmed:
-                stage = "GO"
                 trigger_time = datetime.now(TIMEZONE)
                 expiry_time = trigger_time + timedelta(minutes=5)
                 time_txt = trigger_time.strftime("%I:%M:%S %p WAT - %a, %d %b %Y")
@@ -305,14 +318,14 @@ def main():
                 else:
                     send_text(msg)
                 send_voice_alert(f"GO TRADE, {pair}, {confirm_dir}")
+                print(pair, "GO")
             else:
-                stage = "SWEEP"
                 if not is_top_of_hour:
                     print(pair, "SWEEP repeat - skip, not top of hour")
                     continue
                 msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1 confirmation candle..."
                 send_text(msg)
-            print(pair, stage)
+                print(pair, "SWEEP")
         except Exception as e:
             print(pair, "error:", e)
             continue
