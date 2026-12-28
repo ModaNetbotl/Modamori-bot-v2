@@ -226,7 +226,6 @@ def main():
     if now.hour >= END_HOUR:
         print("Too late - skip")
         return
-    # With 5-min runs, only warn once per hour to avoid spam
     is_top_of_hour = now.minute < 5
     for pair, symbol in PAIRS.items():
         try:
@@ -285,7 +284,7 @@ def main():
                         sweep_dir = "SELL SWEEP"
                         break
             if not sweep:
-                # Useful early warning: very close + moving towards zone
+                inside_zone = zone_lo <= price <= zone_hi
                 moving_towards = False
                 if df_m1 is not None and len(df_m1) >= 6:
                     price_5m_ago = float(df_m1["Close"].iloc[-6])
@@ -293,10 +292,11 @@ def main():
                         moving_towards = True
                     if zone_type == "RESISTANCE" and price < zone_lo and price > price_5m_ago:
                         moving_towards = True
-                print(pair, "no sweep, dist", f"{nearest_dist:.3f}%", "moving_towards", moving_towards)
-                if nearest_dist <= 0.05 and moving_towards and is_top_of_hour:
+                print(pair, "no sweep, dist", f"{nearest_dist:.3f}%", "inside", inside_zone, "moving_towards", moving_towards)
+                if nearest_dist <= 0.05 and (moving_towards or inside_zone) and is_top_of_hour:
                     dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
-                    msg = "👀 <b>APPROACHING - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\n<b>DO NOT ENTER.</b> Open this pair, set $1 and 5 minutes, wait for SWEEP."
+                    where_txt = "Price is INSIDE the zone." if inside_zone else "Price is moving towards the zone."
+                    msg = "👀 <b>APPROACHING - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n" + where_txt + "\n\n<b>DO NOT ENTER.</b> Open this pair, set $1 and 5 minutes, wait for SWEEP."
                     send_text(msg)
                     print(pair, "APPROACHING sent")
                 continue
