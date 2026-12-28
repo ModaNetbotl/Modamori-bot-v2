@@ -283,16 +283,14 @@ def main():
                         sweep = True
                         sweep_dir = "SELL SWEEP"
                         break
-            confirm_dir = ""
-            if sweep:
-                confirm_dir = "BUY" if "BUY" in sweep_dir else "SELL"
-            candle_pattern = None
-            if sweep and confirm_dir:
-                candle_pattern = detect_candle_confirmation(df_m1, confirm_dir)
+            if not sweep:
+                print(pair, "no sweep - silent")
+                continue
+            confirm_dir = "BUY" if "BUY" in sweep_dir else "SELL"
+            candle_pattern = detect_candle_confirmation(df_m1, confirm_dir)
             confirmed = candle_pattern is not None
             print(pair, "sweep", sweep, "M1 candle", candle_pattern)
-            buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
-            if sweep and confirmed:
+            if confirmed:
                 stage = "GO"
                 trigger_time = datetime.now(TIMEZONE)
                 expiry_time = trigger_time + timedelta(minutes=5)
@@ -301,26 +299,20 @@ def main():
                 need_txt = "ABOVE" if confirm_dir == "BUY" else "BELOW"
                 arrow = "🟢" if confirm_dir == "BUY" else "🔴"
                 msg = "🚀 <b>GO TRADE - " + pair + " " + confirm_dir + " " + arrow + "</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nEntry: NOW, skip if more than 1 minute late\nExpiry: 5 minutes, approx " + expiry_txt + " if you enter now\nStake: $1\nPayout: 75%, profit $0.75 if win\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nCandle M1: " + candle_pattern + " ✅\n\nYou need price " + need_txt + " your entry price at expiry.\nStop for today after 2 losses."
-            elif sweep:
-                stage = "SWEEP"
-                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1 confirmation candle..."
-            else:
-                stage = "READY"
-                dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
-                msg = "🟡 <b>GET READY - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n\nWaiting for Sweep + M1 Candle..."
-            print(pair, stage)
-            if stage in ("READY", "SWEEP") and not is_top_of_hour:
-                print(pair, stage, "repeat - skip, not top of hour")
-                continue
-            if stage in ("GO", "READY"):
+                buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
                 if buf is not None:
                     send_photo(buf, msg)
                 else:
                     send_text(msg)
-            else:
-                send_text(msg)
-            if stage == "GO":
                 send_voice_alert(f"GO TRADE, {pair}, {confirm_dir}")
+            else:
+                stage = "SWEEP"
+                if not is_top_of_hour:
+                    print(pair, "SWEEP repeat - skip, not top of hour")
+                    continue
+                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1 confirmation candle..."
+                send_text(msg)
+            print(pair, stage)
         except Exception as e:
             print(pair, "error:", e)
             continue
