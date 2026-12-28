@@ -2,7 +2,7 @@ name: Private Forex Signal Bot
 
 on:
   schedule:
-        import os
+        - cron: '2-59/5 7-21 * * 1-5'  
 import io
 import requests
 import yfinance as yf
