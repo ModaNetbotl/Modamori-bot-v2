@@ -1,4 +1,5 @@
 import os
+#fix
 import io
 import requests
 import yfinance as yf
