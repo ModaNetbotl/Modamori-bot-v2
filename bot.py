@@ -153,3 +153,202 @@ def candle_parts(row):
     body = abs(c - o)
     rng = h - l
     return o, c, h, l, body, rng
+
+def detect_candle_confirmation(df, direction):
+    if df is None or len(df) < 5:
+        return None
+    o5, c5, h5, l5, b5, r5 = candle_parts(df.iloc[-5])
+    o4, c4, h4, l4, b4, r4 = candle_parts(df.iloc[-4])
+    o3, c3, h3, l3, b3, r3 = candle_parts(df.iloc[-3])
+    o2, c2, h2, l2, b2, r2 = candle_parts(df.iloc[-2])
+    o1, c1, h1, l1, b1, r1 = candle_parts(df.iloc[-1])
+    if direction == "BUY":
+        if c4 < o4 and r3 > 0 and b3 <= r3 * 0.10 and c2 > o2 and c1 > o1:
+            return "Morning Star Doji"
+        if c3 < o3 and r2 > 0 and b2 <= r2 * 0.10 and c1 > o1 and c1 > (o3 + c3) / 2:
+            return "Morning Star Doji"
+        if c4 < o4 and b3 < b4 and b2 < b4 and c1 > o1 and c1 > max(o3, c3, o2, c2) and b1 > b3 and b1 > b2:
+            return "Bullish Engulfing after Base"
+        if c2 < o2 and c1 > o1 and o1 <= c2 and c1 >= o2:
+            return "Bullish Engulfing"
+    else:
+        if c4 > o4 and r3 > 0 and b3 <= r3 * 0.10 and c2 < o2 and c1 < o1:
+            return "Evening Star Doji"
+        if c3 > o3 and r2 > 0 and b2 <= r2 * 0.10 and c1 < o1 and c1 < (o3 + c3) / 2:
+            return "Evening Star Doji"
+        if c4 > o4 and b3 < b4 and b2 < b4 and c1 < o1 and c1 < min(o3, c3, o2, c2) and b1 > b3 and b1 > b2:
+            return "Bearish Engulfing after Base"
+        if c2 > o2 and c1 < o1 and o1 >= c2 and c1 <= o2:
+            return "Bearish Engulfing"
+    return None
+
+def detect_recent_confirmation(df, direction, max_age=2):
+    if df is None or len(df) < 8:
+        return None
+    for age in range(0, max_age + 1):
+        if age == 0:
+            part = df
+        else:
+            part = df.iloc[:-age]
+        pattern = detect_candle_confirmation(part, direction)
+        if pattern:
+            print("Pattern found", pattern, "age", age, "minutes")
+            return pattern
+    return None
+
+def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
+    d = df.tail(60).copy()
+    buf = io.BytesIO()
+    try:
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.set_facecolor("#111111")
+        fig.patch.set_facecolor("#111111")
+        for idx, row in d.iterrows():
+            o = float(row["Open"])
+            c = float(row["Close"])
+            h = float(row["High"])
+            l = float(row["Low"])
+            color = "#26a69a" if c >= o else "#ef5350"
+            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
+            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
+        ax.axhline(zone_lo, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(zone_hi, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(price, color="#00BFFF", linestyle=":", linewidth=1)
+        ax.set_title(pair + " M15 - " + zone_text, color="white", fontsize=12)
+        ax.tick_params(colors="white", labelsize=8)
+        ax.grid(True, alpha=0.2)
+        fig.autofmt_xdate()
+        plt.tight_layout()
+        plt.savefig(buf, format="png", dpi=120, facecolor=fig.get_facecolor())
+        plt.close(fig)
+        buf.seek(0)
+    except Exception as e:
+        print("chart error:", e)
+        return None
+    return buf
+
+def main():
+    now = datetime.now(TIMEZONE)
+    print("Run at", now)
+    print("TOKEN:", bool(TOKEN))
+    print("CHAT_ID:", bool(CHAT_ID))
+    if now.weekday() >= 5:
+        print("Weekend - skip")
+        return
+    if now.hour < START_HOUR:
+        print("Too early - skip")
+        return
+    if now.hour >= END_HOUR:
+        print("Too late - skip")
+        return
+    is_quarter_hour = (now.minute % 15) < 5
+    print("is_quarter_hour:", is_quarter_hour)
+    for pair, symbol in PAIRS.items():
+        try:
+            print("Analysing", pair)
+            df_m30 = get_data(symbol, "30m", "60d")
+            df_m15 = get_data(symbol, "15m", "60d")
+            df_m5 = get_data(symbol, "5m", "5d")
+            df_m1 = get_data(symbol, "1m", "1d")
+            if df_m15 is None or len(df_m15) < 50:
+                print(pair, "no M15")
+                continue
+            if df_m5 is None or len(df_m5) < 10:
+                print(pair, "no M5")
+                continue
+            price = float(df_m15["Close"].iloc[-1])
+            all_levels = []
+            for df, tf in [(df_m30, "M30"), (df_m15, "M15"), (df_m5, "M5"), (df_m1, "M1")]:
+                if df is None:
+                    continue
+                for lvl, typ in get_sr_levels(df, 60):
+                    all_levels.append((lvl, typ, tf))
+            zones = find_confluence(all_levels, tol_pct=0.15)
+            if not zones:
+                print(pair, "no confluence")
+                continue
+            nearest = None
+            nearest_dist = 999999
+            zone_text = ""
+            for z in zones:
+                zone_lo, zone_hi, typ, tfs, count = z
+                mid = (zone_lo + zone_hi) / 2
+                dist = abs(price - mid) / price * 100
+                if dist < nearest_dist:
+                    nearest_dist = dist
+                    nearest = z
+                    zone_text = typ + " " + f"{zone_lo:.5f}" + " - " + f"{zone_hi:.5f}" + " [" + tfs + " x" + str(count) + "]"
+            print(pair, "price", f"{price:.5f}", "nearest", zone_text, "dist", f"{nearest_dist:.3f}%")
+            if nearest_dist > 0.20:
+                print(pair, "too far")
+                continue
+            zone_lo = nearest[0]
+            zone_hi = nearest[1]
+            zone_type = nearest[2]
+            sweep = False
+            sweep_dir = ""
+            for k in range(1, 4):
+                candle = df_m5.iloc[-k]
+                clow = float(candle["Low"])
+                chigh = float(candle["High"])
+                cclose = float(candle["Close"])
+                if zone_type == "SUPPORT":
+                    if clow < zone_lo and cclose > zone_lo:
+                        sweep = True
+                        sweep_dir = "BUY SWEEP"
+                        break
+                else:
+                    if chigh > zone_hi and cclose < zone_hi:
+                        sweep = True
+                        sweep_dir = "SELL SWEEP"
+                        break
+            if not sweep:
+                inside_zone = zone_lo <= price <= zone_hi
+                moving_towards = False
+                if df_m1 is not None and len(df_m1) >= 6:
+                    price_5m_ago = float(df_m1["Close"].iloc[-6])
+                    if zone_type == "SUPPORT" and price > zone_hi and price < price_5m_ago:
+                        moving_towards = True
+                    if zone_type == "RESISTANCE" and price < zone_lo and price > price_5m_ago:
+                        moving_towards = True
+                print(pair, "no sweep, dist", f"{nearest_dist:.3f}%", "inside", inside_zone, "moving_towards", moving_towards)
+                if nearest_dist <= 0.05 and (moving_towards or inside_zone) and is_quarter_hour:
+                    dir_txt = "Watch for BUY 🟢" if zone_type == "SUPPORT" else "Watch for SELL 🔴"
+                    where_txt = "Price is INSIDE the zone." if inside_zone else "Price is moving towards the zone."
+                    msg = "👀 <b>APPROACHING - " + pair + "</b>\n\n" + dir_txt + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nDistance: " + f"{nearest_dist:.3f}%\n" + where_txt + "\n\n<b>DO NOT ENTER.</b> Open this pair, set $1 and 5 minutes, wait for SWEEP."
+                    send_text(msg)
+                    print(pair, "APPROACHING sent")
+                continue
+            confirm_dir = "BUY" if "BUY" in sweep_dir else "SELL"
+            candle_pattern = detect_recent_confirmation(df_m1, confirm_dir, max_age=2)
+            confirmed = candle_pattern is not None
+            print(pair, "sweep", sweep, "M1 candle", candle_pattern)
+            if confirmed:
+                trigger_time = datetime.now(TIMEZONE)
+                expiry_time = trigger_time + timedelta(minutes=5)
+                time_txt = trigger_time.strftime("%I:%M:%S %p WAT - %a, %d %b %Y")
+                expiry_txt = expiry_time.strftime("%I:%M %p")
+                need_txt = "ABOVE" if confirm_dir == "BUY" else "BELOW"
+                arrow = "🟢" if confirm_dir == "BUY" else "🔴"
+                msg = "🚀 <b>GO TRADE - " + pair + " " + confirm_dir + " " + arrow + "</b>\n⏰ <b>Triggered: " + time_txt + "</b>\n\nEntry: NOW, skip if more than 1 minute late\nExpiry: 5 minutes, approx " + expiry_txt + " if you enter now\nStake: $1\nPayout: 75%, profit $0.75 if win\n\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\nSweep: YES ✅\nCandle M1: " + candle_pattern + " ✅\n\nYou need price " + need_txt + " your entry price at expiry.\nStop for today after 2 losses."
+                buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
+                if buf is not None:
+                    send_photo(buf, msg)
+                else:
+                    send_text(msg)
+                send_voice_alert(f"GO TRADE, {pair}, {confirm_dir}")
+                print(pair, "GO")
+            else:
+                if not is_quarter_hour:
+                    print(pair, "SWEEP repeat - skip, not quarter hour")
+                    continue
+                msg = "⚡ <b>SWEEP ALERT - " + pair + "</b>\n\nDirection: " + sweep_dir + "\nPrice: " + f"{price:.5f}\nZone: " + zone_text + "\n\nWaiting for M1 confirmation candle..."
+                send_text(msg)
+                print(pair, "SWEEP")
+        except Exception as e:
+            print(pair, "error:", e)
+            continue
+    print("Done.")
+
+if __name__ == "__main__":
+    main()
