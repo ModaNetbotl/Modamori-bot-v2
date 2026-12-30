@@ -310,7 +310,7 @@ def run_once():
             zone_lo = zone["lo"]
             zone_hi = zone["hi"]
             direction = "CALL" if zone["type"] == "support" else "PUT"
-            zone_key = f"{symbol}-{zone['type']}-{zone_lo:.{dec}f}"
+            dot = "🟢" if direction == "CALL" else "🔴"
 
             approaching = distance <= a * 0.8
             inside = zone_lo - a * 0.3 <= price <= zone_hi + a * 0.3
@@ -328,7 +328,7 @@ def run_once():
                     continue
                 state[key] = True
                 msg = (
-                    f"GO {direction} {symbol}\n"
+                    f"{dot} GO {direction} {symbol}\n"
                     f"Price: {price:.{dec}f}\n"
                     f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
                     f"Pattern: {pattern}\n"
@@ -347,7 +347,7 @@ def run_once():
                 if not state.get(key):
                     state[key] = True
                     msg = (
-                        f"SWEEP {symbol}\n"
+                        f"{dot} SWEEP {symbol} ({direction} setup)\n"
                         f"Price: {price:.{dec}f}\n"
                         f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
                         f"M2 sweep confirmed, watch M1 for Base + Engulfing\n"
@@ -361,7 +361,7 @@ def run_once():
                 if not state.get(key):
                     state[key] = True
                     msg = (
-                        f"APPROACHING {symbol}\n"
+                        f"{dot} APPROACHING {symbol} ({direction} setup)\n"
                         f"Price: {price:.{dec}f}\n"
                         f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
                         f"Type: {zone['type']}\n"
