@@ -2,7 +2,7 @@ import io
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
@@ -284,11 +284,71 @@ def decimals(symbol):
         return 2
     return 5
 
+def check_pending_results(state):
+    pending = state.get("_pending", [])
+    still_pending = []
+
+    for trade in pending:
+        try:
+            expiry = datetime.fromisoformat(trade["expiry"])
+            if now_lagos() < expiry:
+                still_pending.append(trade)
+                continue
+
+            df = fetch(trade["ticker"], "1d", "1m")
+            if df is None:
+                still_pending.append(trade)
+                continue
+
+            # Price at or just after expiry, not simply the latest price
+            after = df[df.index >= expiry]
+            if after.empty:
+                still_pending.append(trade)
+                continue
+
+            exit_price = float(after["Close"].iloc[0])
+            entry = float(trade["entry"])
+            direction = trade["direction"]
+            symbol = trade["symbol"]
+            dec = int(trade["dec"])
+            dot = "🟢" if direction == "CALL" else "🔴"
+
+            if direction == "CALL":
+                win = exit_price > entry
+            else:
+                win = exit_price < entry
+
+            if win:
+                msg = (
+                    f"✅ CONFIRMED WIN\n"
+                    f"{dot} GO {direction} {symbol} ✔️\n"
+                    f"Entry: {entry:.{dec}f}\n"
+                    f"Exit: {exit_price:.{dec}f}\n"
+                    f"Expiry: {expiry.strftime('%H:%M')}"
+                )
+            else:
+                msg = (
+                    f"❌ LOSS\n"
+                    f"{dot} GO {direction} {symbol}\n"
+                    f"Entry: {entry:.{dec}f}\n"
+                    f"Exit: {exit_price:.{dec}f}\n"
+                    f"Expiry: {expiry.strftime('%H:%M')}"
+                )
+            send_telegram(msg)
+
+        except Exception as e:
+            print("Pending result error:", e)
+            still_pending.append(trade)
+
+    state["_pending"] = still_pending
+
 def run_once():
     print("Token loaded:", bool(TELEGRAM_TOKEN))
     print("Chat ID loaded:", bool(CHAT_ID))
 
     state = load_state()
+    check_pending_results(state)
+
     today = now_lagos().strftime("%Y-%m-%d")
     hour = now_lagos().strftime("%Y-%m-%d %H")
     ten_min_bucket = now_lagos().minute // 10
@@ -312,14 +372,12 @@ def run_once():
             direction = "CALL" if zone["type"] == "support" else "PUT"
             dot = "🟢" if direction == "CALL" else "🔴"
 
-            approaching = distance <= a * 0.8
             inside = zone_lo - a * 0.3 <= price <= zone_hi + a * 0.3
             sweep = check_sweep_m2(df_m1, zone, a)
             pattern = check_pattern(df_m1, zone["type"])
 
             print(symbol, round(price, dec), zone["type"],
                   round(zone_lo, dec), round(zone_hi, dec),
-                  "approaching:", approaching,
                   "m2_sweep:", sweep, "pattern:", pattern)
 
             if sweep and pattern and inside:
@@ -327,13 +385,26 @@ def run_once():
                 if state.get(key):
                     continue
                 state[key] = True
+
+                expiry = now_lagos() + timedelta(minutes=5)
+                pending = state.get("_pending", [])
+                pending.append({
+                    "symbol": symbol,
+                    "ticker": ticker,
+                    "direction": direction,
+                    "entry": price,
+                    "expiry": expiry.isoformat(),
+                    "dec": dec,
+                })
+                state["_pending"] = pending
+
                 msg = (
                     f"{dot} GO {direction} {symbol}\n"
                     f"Price: {price:.{dec}f}\n"
                     f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
                     f"Pattern: {pattern}\n"
                     f"Sweep: M2 confirmed\n"
-                    f"Expiry: 5 minutes\n"
+                    f"Expiry: 5 minutes ({expiry.strftime('%H:%M')})\n"
                     f"Time: {now_lagos().strftime('%H:%M')}"
                 )
                 send_chart(
@@ -355,20 +426,6 @@ def run_once():
                     )
                     send_chart(symbol, df_m1, zone_lo, zone_hi, msg)
                 continue
-
-            if approaching:
-                key = f"approach-{symbol}-{zone['type']}-{hour}"
-                if not state.get(key):
-                    state[key] = True
-                    msg = (
-                        f"{dot} APPROACHING {symbol} ({direction} setup)\n"
-                        f"Price: {price:.{dec}f}\n"
-                        f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
-                        f"Type: {zone['type']}\n"
-                        f"Open M1 and watch for M2 sweep + reclaim\n"
-                        f"Time: {now_lagos().strftime('%H:%M')}"
-                    )
-                    send_chart(symbol, df_m1, zone_lo, zone_hi, msg)
 
         except Exception as e:
             print(symbol, "error:", e)
