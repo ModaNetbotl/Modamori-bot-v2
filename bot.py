@@ -353,10 +353,7 @@ def run_once():
                         f"M2 sweep confirmed, watch M1 for Base + Engulfing\n"
                         f"Time: {now_lagos().strftime('%H:%M')}"
                     )
-                    send_chart(
-                        symbol, df_m1, zone_lo, zone_hi, msg,
-                        voice_text=f"M2 sweep on {symbol}. Watch M1."
-                    )
+                    send_chart(symbol, df_m1, zone_lo, zone_hi, msg)
                 continue
 
             if approaching:
@@ -371,10 +368,7 @@ def run_once():
                         f"Open M1 and watch for M2 sweep + reclaim\n"
                         f"Time: {now_lagos().strftime('%H:%M')}"
                     )
-                    send_chart(
-                        symbol, df_m1, zone_lo, zone_hi, msg,
-                        voice_text=f"Approaching {symbol} {zone['type']} zone. Open M1 chart."
-                    )
+                    send_chart(symbol, df_m1, zone_lo, zone_hi, msg)
 
         except Exception as e:
             print(symbol, "error:", e)
