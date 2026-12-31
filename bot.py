@@ -11,6 +11,7 @@ import pytz
 from datetime import datetime, timedelta
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN")
+CHAT_ID = os.environ.get("CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("CHAT_ID")
 
 TIMEZONE = pytz.timezone("Africa/Lagos")
@@ -18,7 +19,6 @@ START_HOUR = 8
 END_HOUR = 22
 STATE_FILE = "bot_state.json"
 
-# ORIGINAL 10 PAIRS
 PAIRS = {
     "EUR/USD": "EURUSD=X",
     "GBP/USD": "GBPUSD=X",
@@ -91,8 +91,7 @@ def get_data(symbol, interval, period):
             return None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        df = df.dropna()
-        return df
+        return df.dropna()
     except Exception as e:
         print("Data error", symbol, interval, e)
         return None
@@ -102,22 +101,18 @@ def get_sr_levels(df, lookback=60):
         return []
     d = df.tail(lookback)
     levels = []
-    n = len(d)
-    for i in range(2, n - 2):
+    for i in range(2, len(d) - 2):
         low = float(d["Low"].iloc[i])
         high = float(d["High"].iloc[i])
-        is_low = low < min(float(d["Low"].iloc[i-1]), float(d["Low"].iloc[i-2]),
-                           float(d["Low"].iloc[i+1]), float(d["Low"].iloc[i+2]))
-        is_high = high > max(float(d["High"].iloc[i-1]), float(d["High"].iloc[i-2]),
-                             float(d["High"].iloc[i+1]), float(d["High"].iloc[i+2]))
-        if is_low:
+        if low < min(float(d["Low"].iloc[i-1]), float(d["Low"].iloc[i-2]),
+                     float(d["Low"].iloc[i+1]), float(d["Low"].iloc[i+2])):
             levels.append((low, "SUPPORT"))
-        if is_high:
+        if high > max(float(d["High"].iloc[i-1]), float(d["High"].iloc[i-2]),
+                      float(d["High"].iloc[i+1]), float(d["High"].iloc[i+2])):
             levels.append((high, "RESISTANCE"))
     return levels
 
 def find_confluence(all_levels, tol_pct=0.15):
-    # ORIGINAL: M30 + M15 + M5 + M1 levels within 0.15%
     zones = []
     used = set()
     for i in range(len(all_levels)):
@@ -174,12 +169,21 @@ def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
         return None
     return buf
 
+def candle(df, idx):
+    r = df.iloc[idx]
+    return {
+        "o": float(r["Open"]), "h": float(r["High"]),
+        "l": float(r["Low"]), "c": float(r["Close"]),
+    }
+
+def body(x):
+    return abs(x["c"] - x["o"])
+
 def m1_confirmation(df_m1, zone_type, zone_lo, zone_hi):
-    # M1: direction AND strong candlestick pattern, inside confluence zone
     if df_m1 is None or len(df_m1) < 20:
         return None
 
-    # 1) Direction, as in original
+    # Direction, as in original
     c1 = float(df_m1["Close"].iloc[-1])
     c3 = float(df_m1["Close"].iloc[-3])
     if zone_type == "SUPPORT" and not (c1 > c3):
@@ -187,41 +191,92 @@ def m1_confirmation(df_m1, zone_type, zone_lo, zone_hi):
     if zone_type == "RESISTANCE" and not (c1 < c3):
         return None
 
-    # 2) Strong pattern: Base + strong Engulfing, fresh, in zone
     avg_body = (df_m1["Close"] - df_m1["Open"]).abs().tail(10).mean()
-    zone_width = max(zone_hi - zone_lo, price_tick(zone_lo))
+    zone_width = max(zone_hi - zone_lo, zone_lo * 0.0005)
+    n = len(df_m1)
 
-    for idx in range(len(df_m1) - 2, len(df_m1) - 6, -1):
-        base = df_m1.iloc[idx - 1]
-        engulf = df_m1.iloc[idx]
-
-        if abs(float(base["Close"]) - float(base["Open"])) > avg_body * 0.7:
+    # Check patterns ending on the last few M1 candles, fresh only
+    for end in range(n - 1, n - 5, -1):
+        if end < 3:
             continue
-        if abs(float(engulf["Close"]) - float(engulf["Open"])) <= avg_body:
-            continue
+        a = candle(df_m1, end - 2)
+        b = candle(df_m1, end - 1)
+        c = candle(df_m1, end)
 
         if zone_type == "SUPPORT":
-            base_in_zone = zone_lo - zone_width <= float(base["Low"]) <= zone_hi + zone_width
-            if (base_in_zone
-                    and float(engulf["Close"]) > float(engulf["Open"])
-                    and float(engulf["Close"]) >= float(base["Open"])
-                    and float(engulf["Open"]) <= float(base["Close"])):
+            in_zone = zone_lo - zone_width <= min(a["l"], b["l"], c["l"]) <= zone_hi + zone_width
+            if not in_zone:
+                continue
+
+            # 1) Three Outside Up: red, bullish engulfing, bullish confirmation
+            if (a["c"] < a["o"] and b["c"] > b["o"]
+                    and b["o"] <= a["c"] and b["c"] >= a["o"]
+                    and body(b) > avg_body
+                    and c["c"] > c["o"] and c["c"] > b["c"]):
+                return "Three Outside Up"
+
+            # 2) Piercing Line: red, then bullish closing past midpoint
+            mid_a = (a["o"] + a["c"]) / 2
+            if (b["c"] < b["o"] and body(b) > avg_body * 0.7
+                    and c["c"] > c["o"] and body(c) > avg_body * 0.7
+                    and c["o"] <= b["c"] and c["c"] > (b["o"] + b["c"]) / 2
+                    and c["c"] < b["o"]):
+                return "Piercing Line"
+
+            # 3) Hammer: long lower wick into zone, small body at top
+            lower_wick = min(c["o"], c["c"]) - c["l"]
+            upper_wick = c["h"] - max(c["o"], c["c"])
+            if (zone_lo - zone_width <= c["l"] <= zone_hi + zone_width
+                    and lower_wick >= max(body(c) * 2, avg_body)
+                    and upper_wick <= max(body(c), avg_body * 0.5)
+                    and c["c"] >= c["o"]):
+                return "Hammer"
+
+            # Original: Base + strong Engulfing
+            if (body(b) <= avg_body * 0.7 and body(c) > avg_body
+                    and c["c"] > c["o"] and c["c"] >= b["o"] and c["o"] <= b["c"]):
                 return "Bullish Engulfing after Base"
-        else:
-            base_in_zone = zone_lo - zone_width <= float(base["High"]) <= zone_hi + zone_width
-            if (base_in_zone
-                    and float(engulf["Close"]) < float(engulf["Open"])
-                    and float(engulf["Close"]) <= float(base["Open"])
-                    and float(engulf["Open"]) >= float(base["Close"])):
+
+        else:  # RESISTANCE
+            in_zone = zone_lo - zone_width <= max(a["h"], b["h"], c["h"]) <= zone_hi + zone_width
+            if not in_zone:
+                continue
+
+            # 1) Three Outside Down
+            if (a["c"] > a["o"] and b["c"] < b["o"]
+                    and b["o"] >= a["c"] and b["c"] <= a["o"]
+                    and body(b) > avg_body
+                    and c["c"] < c["o"] and c["c"] < b["c"]):
+                return "Three Outside Down"
+
+            # 2) Dark Cloud Cover
+            if (b["c"] > b["o"] and body(b) > avg_body * 0.7
+                    and c["c"] < c["o"] and body(c) > avg_body * 0.7
+                    and c["o"] >= b["c"] and c["c"] < (b["o"] + b["c"]) / 2
+                    and c["c"] > b["o"]):
+                return "Dark Cloud Cover"
+
+            # 3) Gravestone Doji: long upper wick into zone, small body at bottom
+            upper_wick = c["h"] - max(c["o"], c["c"])
+            lower_wick = min(c["o"], c["c"]) - c["l"]
+            if (zone_lo - zone_width <= c["h"] <= zone_hi + zone_width
+                    and upper_wick >= max(body(c) * 2, avg_body)
+                    and lower_wick <= max(body(c), avg_body * 0.5)
+                    and c["c"] <= c["o"]):
+                return "Gravestone Doji"
+
+            # Original: Base + strong Engulfing
+            if (body(b) <= avg_body * 0.7 and body(c) > avg_body
+                    and c["c"] < c["o"] and c["c"] <= b["o"] and c["o"] >= b["c"]):
                 return "Bearish Engulfing after Base"
+
     return None
 
-def price_tick(price):
-    return price * 0.0005
-
 def decimals(pair):
-    if "JPY" in pair or pair == "XAU/USD":
-        return 3 if "JPY" in pair else 2
+    if "JPY" in pair:
+        return 3
+    if pair == "XAU/USD":
+        return 2
     return 5
 
 def check_pending_results(state):
@@ -300,7 +355,6 @@ def main():
             price = float(df_m1["Close"].iloc[-1])
             dec = decimals(pair)
 
-            # CONFLUENCE M30 + M15 + M5 + M1
             all_levels = []
             for df, tf in [(df_m30, "M30"), (df_m15, "M15"), (df_m5, "M5"), (df_m1, "M1")]:
                 if df is None:
@@ -332,11 +386,13 @@ def main():
             direction = "CALL" if zone_type == "SUPPORT" else "PUT"
             dot = "🟢" if direction == "CALL" else "🔴"
 
-            # SWEEP ON M5: wick beyond zone, close back inside
+            # SWEEP ON M5
             sweep = False
             for k in range(1, 4):
-                candle = df_m5.iloc[-k]
-                clow, chigh, cclose = float(candle["Low"]), float(candle["High"]), float(candle["Close"])
+                candle_m5 = df_m5.iloc[-k]
+                clow = float(candle_m5["Low"])
+                chigh = float(candle_m5["High"])
+                cclose = float(candle_m5["Close"])
                 if zone_type == "SUPPORT" and clow < zone_lo and cclose > zone_lo:
                     sweep = True
                     break
