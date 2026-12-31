@@ -432,7 +432,7 @@ def main():
                        f"Confluence: {tfs}\n"
                        f"M5 Sweep: YES ✅\nM1: {pattern} ✅\n"
                        f"Expiry: 5 minutes ({expiry.strftime('%H:%M')})")
-                buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
+                buf = make_chart(df_m1, pair, zone_text, price, zone_lo, zone_hi)
                 if buf is not None:
                     send_photo(buf, msg)
                 else:
