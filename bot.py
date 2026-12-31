@@ -232,7 +232,10 @@ def check_pending(state):
         if now_lagos() < expiry:
             still.append(trade)
             continue
-        df = fetch(trade["ticker"], "1d", "1m")
+                ticker = trade.get("ticker") or SYMBOLS.get(trade.get("symbol"))
+        if not ticker:
+            continue
+        df = fetch(ticker, "1d", "1m")
         if df is None:
             still.append(trade)
             continue
