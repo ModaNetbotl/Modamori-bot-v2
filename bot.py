@@ -168,7 +168,9 @@ def build_zones(all_levels):
         lv = sorted([x for x in all_levels if x[1] == zone_type])
         group = []
         for item in lv:
-            if not group or abs(item[0] - group[-1][0]) / item[0] <= 0.0015:
+            # FIX: compare to FIRST level in group, not previous,
+            # so zones cannot chain across the whole chart
+            if not group or abs(item[0] - group[0][0]) / item[0] <= 0.0015:
                 group.append(item)
             else:
                 zones.append(make_zone(group, zone_type))
