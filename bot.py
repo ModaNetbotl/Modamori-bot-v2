@@ -1,46 +1,36 @@
+import os
 import io
 import json
-import os
-import re
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-
 import requests
-import pandas as pd
 import yfinance as yf
-
+import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import pytz
+from datetime import datetime, timedelta
 
-try:
-    from gtts import gTTS
-except ImportError:
-    gTTS = None
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("CHAT_ID")
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-CHAT_ID = os.environ.get("CHAT_ID", "")
-
-TZ = ZoneInfo("Africa/Lagos")
+TIMEZONE = pytz.timezone("Africa/Lagos")
+START_HOUR = 8
+END_HOUR = 22
 STATE_FILE = "bot_state.json"
 
-SYMBOLS = {
+# ORIGINAL 10 PAIRS
+PAIRS = {
     "EUR/USD": "EURUSD=X",
     "GBP/USD": "GBPUSD=X",
     "USD/JPY": "USDJPY=X",
     "AUD/USD": "AUDUSD=X",
     "USD/CAD": "USDCAD=X",
-    "USD/CHF": "USDCHF=X",
     "NZD/USD": "NZDUSD=X",
+    "EUR/GBP": "EURGBP=X",
     "EUR/JPY": "EURJPY=X",
     "GBP/JPY": "GBPJPY=X",
     "XAU/USD": "GC=F",
-    "BTC/USD": "BTC-USD",
-    "ETH/USD": "ETH-USD",
 }
-
-def now_lagos():
-    return datetime.now(TZ)
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -55,382 +45,359 @@ def save_state(state):
     with open(STATE_FILE, "w") as f:
         json.dump(state, f)
 
-def send_telegram(msg):
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-            data={"chat_id": CHAT_ID, "text": msg},
-            timeout=20,
-        )
-        print("Telegram message response:", r.status_code, r.text[:300])
-    except Exception as e:
-        print("Telegram error:", e)
-
-def send_voice(text):
-    if gTTS is None:
-        print("gTTS not installed, voice skipped")
+def send_text(msg):
+    if not TOKEN or not CHAT_ID:
+        print("Missing TOKEN/CHAT_ID")
         return
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendMessage"
     try:
-        clean = re.sub(r"[^A-Za-z0-9 /:.\-]", " ", text)
-        clean = re.sub(r"\s+", " ", clean).strip()[:300]
-        buf = io.BytesIO()
-        gTTS(text=clean, lang="en").write_to_fp(buf)
-        buf.seek(0)
-        r = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVoice",
-            data={"chat_id": CHAT_ID},
-            files={"voice": ("voice.mp3", buf, "audio/mpeg")},
-            timeout=30,
-        )
-        print("Telegram voice response:", r.status_code, r.text[:300])
+        r = requests.post(url, data={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=20)
+        print("Telegram text:", r.status_code)
     except Exception as e:
-        print("Voice error:", e)
+        print("send_text error:", e)
 
-def send_chart(symbol, df, zone_lo, zone_hi, caption, voice_text=None):
+def send_voice_alert(text):
     try:
-        d = df.tail(60).copy()
+        from gtts import gTTS
+        tts = gTTS(text=text, lang='en', slow=False)
+        tts.save("alert.mp3")
+        url = "https://api.telegram.org/bot" + TOKEN + "/sendVoice"
+        with open("alert.mp3", "rb") as audio:
+            requests.post(url, data={"chat_id": CHAT_ID}, files={"voice": audio}, timeout=30)
+        os.remove("alert.mp3")
+        print("Voice sent:", text)
+    except Exception as e:
+        print("Voice failed:", e)
+
+def send_photo(buf, caption):
+    if not TOKEN or not CHAT_ID:
+        print("Missing TOKEN/CHAT_ID")
+        return
+    url = "https://api.telegram.org/bot" + TOKEN + "/sendPhoto"
+    try:
+        r = requests.post(url, data={"chat_id": CHAT_ID, "caption": caption, "parse_mode": "HTML"},
+                          files={"photo": ("chart.png", buf, "image/png")}, timeout=30)
+        print("Telegram photo:", r.status_code)
+        if r.status_code != 200:
+            send_text(caption)
+    except Exception as e:
+        print("send_photo error:", e)
+        send_text(caption)
+
+def get_data(symbol, interval, period):
+    try:
+        df = yf.download(symbol, interval=interval, period=period, progress=False, auto_adjust=True)
+        if df is None or df.empty:
+            return None
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna()
+        return df
+    except Exception as e:
+        print("Data error", symbol, interval, e)
+        return None
+
+def get_sr_levels(df, lookback=60):
+    if df is None or len(df) < lookback:
+        return []
+    d = df.tail(lookback)
+    levels = []
+    n = len(d)
+    for i in range(2, n - 2):
+        low = float(d["Low"].iloc[i])
+        high = float(d["High"].iloc[i])
+        is_low = low < min(float(d["Low"].iloc[i-1]), float(d["Low"].iloc[i-2]),
+                           float(d["Low"].iloc[i+1]), float(d["Low"].iloc[i+2]))
+        is_high = high > max(float(d["High"].iloc[i-1]), float(d["High"].iloc[i-2]),
+                             float(d["High"].iloc[i+1]), float(d["High"].iloc[i+2]))
+        if is_low:
+            levels.append((low, "SUPPORT"))
+        if is_high:
+            levels.append((high, "RESISTANCE"))
+    return levels
+
+def find_confluence(all_levels, tol_pct=0.15):
+    # ORIGINAL: M30 + M15 + M5 + M1 levels within 0.15%
+    zones = []
+    used = set()
+    for i in range(len(all_levels)):
+        if i in used:
+            continue
+        p1, t1, tf1 = all_levels[i]
+        group = [all_levels[i]]
+        for j in range(len(all_levels)):
+            if j <= i or j in used:
+                continue
+            p2, t2, tf2 = all_levels[j]
+            if tf2 == tf1 or t2 != t1:
+                continue
+            if abs(p2 - p1) / p1 * 100 <= tol_pct:
+                group.append(all_levels[j])
+                used.add(j)
+        if len(group) >= 2:
+            prices = [g[0] for g in group]
+            tfs = []
+            for g in group:
+                if g[2] not in tfs:
+                    tfs.append(g[2])
+            zones.append((min(prices), max(prices), t1, "+".join(tfs), len(group)))
+            used.add(i)
+    return zones
+
+def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
+    d = df.tail(60).copy()
+    buf = io.BytesIO()
+    try:
         fig, ax = plt.subplots(figsize=(10, 5))
-
-        for i, (t, row) in enumerate(d.iterrows()):
-            color = "green" if row["Close"] >= row["Open"] else "red"
-            ax.plot([i, i], [row["Low"], row["High"]], color=color, linewidth=1)
-            ax.plot([i, i], [row["Open"], row["Close"]], color=color, linewidth=4)
-
-        ax.axhspan(zone_lo, zone_hi, color="orange", alpha=0.25)
-        ax.axhline(zone_lo, color="orange", linestyle="--", linewidth=1)
-        ax.axhline(zone_hi, color="orange", linestyle="--", linewidth=1)
-        ax.set_title(f"{symbol} M1  {now_lagos().strftime('%H:%M')}")
-        ax.grid(alpha=0.2)
+        ax.set_facecolor("#111111")
+        fig.patch.set_facecolor("#111111")
+        for idx, row in d.iterrows():
+            o, c = float(row["Open"]), float(row["Close"])
+            h, l = float(row["High"]), float(row["Low"])
+            color = "#26a69a" if c >= o else "#ef5350"
+            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
+            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
+        ax.axhspan(zone_lo, zone_hi, color="#FFD700", alpha=0.18)
+        ax.axhline(zone_lo, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(zone_hi, color="#FFD700", linestyle="--", linewidth=1.5)
+        ax.axhline(price, color="#00BFFF", linestyle=":", linewidth=1)
+        ax.set_title(pair + " M15 - " + zone_text, color="white", fontsize=12)
+        ax.tick_params(colors="white", labelsize=8)
+        ax.grid(True, alpha=0.2)
+        fig.autofmt_xdate()
         plt.tight_layout()
-
-        buf = io.BytesIO()
-        plt.savefig(buf, format="png", dpi=120)
+        plt.savefig(buf, format="png", dpi=120, facecolor=fig.get_facecolor())
         plt.close(fig)
         buf.seek(0)
-
-        r = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
-            data={"chat_id": CHAT_ID, "caption": caption[:1024]},
-            files={"photo": ("chart.png", buf, "image/png")},
-            timeout=30,
-        )
-        print("Telegram photo response:", r.status_code, r.text[:300])
     except Exception as e:
-        print("Chart error:", e)
-        send_telegram(caption)
-
-    if voice_text:
-        send_voice(voice_text)
-
-def fetch(ticker, period, interval):
-    df = yf.download(
-        ticker,
-        period=period,
-        interval=interval,
-        progress=False,
-        auto_adjust=False,
-        threads=False,
-    )
-    if df is None or df.empty:
+        print("chart error:", e)
         return None
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    df = df[["Open", "High", "Low", "Close"]].dropna()
-    if df.index.tz is None:
-        df.index = df.index.tz_localize("UTC")
-    df.index = df.index.tz_convert(TZ)
-    return df
+    return buf
 
-def atr(df, period=14):
-    high_low = df["High"] - df["Low"]
-    high_close = (df["High"] - df["Close"].shift()).abs()
-    low_close = (df["Low"] - df["Close"].shift()).abs()
-    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    return float(tr.tail(period).mean())
-
-def find_zones(df_m5):
-    a = atr(df_m5)
-    if a <= 0:
-        return [], a
-
-    d = df_m5.tail(300)
-    swing_lows = []
-    swing_highs = []
-    window = 5
-    lows = d["Low"].values
-    highs = d["High"].values
-
-    for i in range(window, len(d) - window):
-        if lows[i] == min(lows[i - window:i + window + 1]):
-            swing_lows.append(float(lows[i]))
-        if highs[i] == max(highs[i - window:i + window + 1]):
-            swing_highs.append(float(highs[i]))
-
-    zones = []
-
-    def cluster(levels, zone_type):
-        used = [False] * len(levels)
-        for i, level in enumerate(levels):
-            if used[i]:
-                continue
-            group = [level]
-            used[i] = True
-            for j in range(i + 1, len(levels)):
-                if abs(levels[j] - level) <= a * 0.4:
-                    group.append(levels[j])
-                    used[j] = True
-            if len(group) >= 2:
-                centre = sum(group) / len(group)
-                zones.append({
-                    "type": zone_type,
-                    "lo": centre - a * 0.18,
-                    "hi": centre + a * 0.18,
-                    "touches": len(group),
-                })
-
-    cluster(swing_lows, "support")
-    cluster(swing_highs, "resistance")
-    return zones, a
-
-def nearest_zone(zones, price, a):
-    candidates = []
-    for z in zones:
-        if z["type"] == "support" and price >= z["lo"] - a * 0.3:
-            distance = max(0, price - z["hi"])
-            candidates.append((distance, z))
-        if z["type"] == "resistance" and price <= z["hi"] + a * 0.3:
-            distance = max(0, z["lo"] - price)
-            candidates.append((distance, z))
-    if not candidates:
-        return None, None
-    candidates.sort(key=lambda x: x[0])
-    return candidates[0][1], candidates[0][0]
-
-def check_sweep_m2(df_m1, zone, a):
-    df_m2 = df_m1.resample("2min").agg({
-        "Open": "first",
-        "High": "max",
-        "Low": "min",
-        "Close": "last",
-    }).dropna()
-
-    if len(df_m2) < 6:
-        return False
-
-    recent = df_m2.tail(5).iloc[:-1]
-    width = zone["hi"] - zone["lo"]
-
-    if zone["type"] == "support":
-        sweep_level = zone["lo"] + width * 0.25
-        for _, row in recent.iterrows():
-            if (
-                row["Low"] < sweep_level
-                and row["Close"] > sweep_level
-                and row["Low"] >= zone["lo"] - a * 0.6
-            ):
-                return True
-    else:
-        sweep_level = zone["hi"] - width * 0.25
-        for _, row in recent.iterrows():
-            if (
-                row["High"] > sweep_level
-                and row["Close"] < sweep_level
-                and row["High"] <= zone["hi"] + a * 0.6
-            ):
-                return True
-
-    return False
-
-def check_pattern(df_m1, zone_type):
-    if len(df_m1) < 20:
+def m1_confirmation(df_m1, zone_type, zone_lo, zone_hi):
+    # M1: direction AND strong candlestick pattern, inside confluence zone
+    if df_m1 is None or len(df_m1) < 20:
         return None
 
+    # 1) Direction, as in original
+    c1 = float(df_m1["Close"].iloc[-1])
+    c3 = float(df_m1["Close"].iloc[-3])
+    if zone_type == "SUPPORT" and not (c1 > c3):
+        return None
+    if zone_type == "RESISTANCE" and not (c1 < c3):
+        return None
+
+    # 2) Strong pattern: Base + strong Engulfing, fresh, in zone
     avg_body = (df_m1["Close"] - df_m1["Open"]).abs().tail(10).mean()
+    zone_width = max(zone_hi - zone_lo, price_tick(zone_lo))
 
-    for idx in range(len(df_m1) - 2, len(df_m1) - 9, -1):
+    for idx in range(len(df_m1) - 2, len(df_m1) - 6, -1):
         base = df_m1.iloc[idx - 1]
         engulf = df_m1.iloc[idx]
-        engulf_time = df_m1.index[idx]
 
-        age_minutes = (now_lagos() - engulf_time.to_pydatetime()).total_seconds() / 60
-        if age_minutes > 7:
+        if abs(float(base["Close"]) - float(base["Open"])) > avg_body * 0.7:
+            continue
+        if abs(float(engulf["Close"]) - float(engulf["Open"])) <= avg_body:
             continue
 
-        base_body = abs(base["Close"] - base["Open"])
-        if base_body > avg_body * 0.7:
-            continue
-
-        if zone_type == "support":
-            if (
-                engulf["Close"] > engulf["Open"]
-                and engulf["Close"] >= base["Open"]
-                and engulf["Open"] <= base["Close"]
-            ):
+        if zone_type == "SUPPORT":
+            base_in_zone = zone_lo - zone_width <= float(base["Low"]) <= zone_hi + zone_width
+            if (base_in_zone
+                    and float(engulf["Close"]) > float(engulf["Open"])
+                    and float(engulf["Close"]) >= float(base["Open"])
+                    and float(engulf["Open"]) <= float(base["Close"])):
                 return "Bullish Engulfing after Base"
         else:
-            if (
-                engulf["Close"] < engulf["Open"]
-                and engulf["Close"] <= base["Open"]
-                and engulf["Open"] >= base["Close"]
-            ):
+            base_in_zone = zone_lo - zone_width <= float(base["High"]) <= zone_hi + zone_width
+            if (base_in_zone
+                    and float(engulf["Close"]) < float(engulf["Open"])
+                    and float(engulf["Close"]) <= float(base["Open"])
+                    and float(engulf["Open"]) >= float(base["Close"])):
                 return "Bearish Engulfing after Base"
-
     return None
 
-def decimals(symbol):
-    if "JPY" in symbol:
-        return 3
-    if symbol in ("XAU/USD", "BTC/USD", "ETH/USD"):
-        return 2
+def price_tick(price):
+    return price * 0.0005
+
+def decimals(pair):
+    if "JPY" in pair or pair == "XAU/USD":
+        return 3 if "JPY" in pair else 2
     return 5
 
 def check_pending_results(state):
     pending = state.get("_pending", [])
-    still_pending = []
-
+    still = []
+    now = datetime.now(TIMEZONE)
     for trade in pending:
         try:
             expiry = datetime.fromisoformat(trade["expiry"])
-            if now_lagos() < expiry:
-                still_pending.append(trade)
+            if now < expiry:
+                still.append(trade)
                 continue
-
-            df = fetch(trade["ticker"], "1d", "1m")
+            df = get_data(trade["symbol"], "1m", "1d")
             if df is None:
-                still_pending.append(trade)
+                still.append(trade)
                 continue
-
-            # Price at or just after expiry, not simply the latest price
+            if df.index.tz is None:
+                df.index = df.index.tz_localize("UTC")
+            df.index = df.index.tz_convert(TIMEZONE)
             after = df[df.index >= expiry]
             if after.empty:
-                still_pending.append(trade)
+                still.append(trade)
                 continue
-
             exit_price = float(after["Close"].iloc[0])
             entry = float(trade["entry"])
-            direction = trade["direction"]
-            symbol = trade["symbol"]
-            dec = int(trade["dec"])
+            direction, pair, dec = trade["direction"], trade["pair"], int(trade["dec"])
             dot = "🟢" if direction == "CALL" else "🔴"
-
-            if direction == "CALL":
-                win = exit_price > entry
-            else:
-                win = exit_price < entry
-
+            win = exit_price > entry if direction == "CALL" else exit_price < entry
             if win:
-                msg = (
-                    f"✅ CONFIRMED WIN\n"
-                    f"{dot} GO {direction} {symbol} ✔️\n"
-                    f"Entry: {entry:.{dec}f}\n"
-                    f"Exit: {exit_price:.{dec}f}\n"
-                    f"Expiry: {expiry.strftime('%H:%M')}"
-                )
+                msg = (f"✅ <b>CONFIRMED WIN</b>\n{dot} GO {direction} {pair} ✔️\n"
+                       f"Entry: {entry:.{dec}f}\nExit: {exit_price:.{dec}f}\n"
+                       f"Expiry: {expiry.strftime('%H:%M')}")
             else:
-                msg = (
-                    f"❌ LOSS\n"
-                    f"{dot} GO {direction} {symbol}\n"
-                    f"Entry: {entry:.{dec}f}\n"
-                    f"Exit: {exit_price:.{dec}f}\n"
-                    f"Expiry: {expiry.strftime('%H:%M')}"
-                )
-            send_telegram(msg)
-
+                msg = (f"❌ <b>LOSS</b>\n{dot} GO {direction} {pair}\n"
+                       f"Entry: {entry:.{dec}f}\nExit: {exit_price:.{dec}f}\n"
+                       f"Expiry: {expiry.strftime('%H:%M')}")
+            send_text(msg)
         except Exception as e:
             print("Pending result error:", e)
-            still_pending.append(trade)
+            still.append(trade)
+    state["_pending"] = still
 
-    state["_pending"] = still_pending
-
-def run_once():
-    print("Token loaded:", bool(TELEGRAM_TOKEN))
-    print("Chat ID loaded:", bool(CHAT_ID))
+def main():
+    now = datetime.now(TIMEZONE)
+    print("Run at", now)
+    print("TOKEN:", bool(TOKEN))
+    print("CHAT_ID:", bool(CHAT_ID))
 
     state = load_state()
     check_pending_results(state)
 
-    today = now_lagos().strftime("%Y-%m-%d")
-    hour = now_lagos().strftime("%Y-%m-%d %H")
-    ten_min_bucket = now_lagos().minute // 10
+    if now.weekday() >= 5:
+        print("Weekend - skip")
+        save_state(state)
+        return
+    if now.hour < START_HOUR or now.hour >= END_HOUR:
+        print("Outside 08:00-22:00 - skip")
+        save_state(state)
+        return
 
-    for symbol, ticker in SYMBOLS.items():
+    today = now.strftime("%Y-%m-%d")
+    hour_key = now.strftime("%Y-%m-%d %H")
+    ten_min_bucket = now.minute // 10
+
+    for pair, symbol in PAIRS.items():
         try:
-            df_m5 = fetch(ticker, "5d", "5m")
-            df_m1 = fetch(ticker, "1d", "1m")
-            if df_m5 is None or df_m1 is None:
+            print("Analysing", pair)
+            df_m30 = get_data(symbol, "30m", "60d")
+            df_m15 = get_data(symbol, "15m", "60d")
+            df_m5 = get_data(symbol, "5m", "5d")
+            df_m1 = get_data(symbol, "1m", "1d")
+            if df_m15 is None or len(df_m15) < 50 or df_m5 is None or df_m1 is None:
+                print(pair, "missing data")
                 continue
 
             price = float(df_m1["Close"].iloc[-1])
-            zones, a = find_zones(df_m5)
-            zone, distance = nearest_zone(zones, price, a)
-            if zone is None:
+            dec = decimals(pair)
+
+            # CONFLUENCE M30 + M15 + M5 + M1
+            all_levels = []
+            for df, tf in [(df_m30, "M30"), (df_m15, "M15"), (df_m5, "M5"), (df_m1, "M1")]:
+                if df is None:
+                    continue
+                for lvl, typ in get_sr_levels(df, 60):
+                    all_levels.append((lvl, typ, tf))
+
+            zones = find_confluence(all_levels, tol_pct=0.15)
+            if not zones:
+                print(pair, "no confluence")
                 continue
 
-            dec = decimals(symbol)
-            zone_lo = zone["lo"]
-            zone_hi = zone["hi"]
-            direction = "CALL" if zone["type"] == "support" else "PUT"
+            nearest, nearest_dist, zone_text = None, 999999, ""
+            for z in zones:
+                zone_lo, zone_hi, typ, tfs, count = z
+                mid = (zone_lo + zone_hi) / 2
+                dist = abs(price - mid) / price * 100
+                if dist < nearest_dist:
+                    nearest_dist, nearest = dist, z
+                    zone_text = f"{typ} {zone_lo:.{dec}f} - {zone_hi:.{dec}f} [{tfs} x{count}]"
+
+            print(pair, "price", f"{price:.{dec}f}", "nearest", zone_text,
+                  "dist", f"{nearest_dist:.3f}%")
+            if nearest_dist > 0.20:
+                print(pair, "too far")
+                continue
+
+            zone_lo, zone_hi, zone_type, tfs, count = nearest
+            direction = "CALL" if zone_type == "SUPPORT" else "PUT"
             dot = "🟢" if direction == "CALL" else "🔴"
 
-            inside = zone_lo - a * 0.3 <= price <= zone_hi + a * 0.3
-            sweep = check_sweep_m2(df_m1, zone, a)
-            pattern = check_pattern(df_m1, zone["type"])
+            # SWEEP ON M5: wick beyond zone, close back inside
+            sweep = False
+            for k in range(1, 4):
+                candle = df_m5.iloc[-k]
+                clow, chigh, cclose = float(candle["Low"]), float(candle["High"]), float(candle["Close"])
+                if zone_type == "SUPPORT" and clow < zone_lo and cclose > zone_lo:
+                    sweep = True
+                    break
+                if zone_type == "RESISTANCE" and chigh > zone_hi and cclose < zone_hi:
+                    sweep = True
+                    break
 
-            print(symbol, round(price, dec), zone["type"],
-                  round(zone_lo, dec), round(zone_hi, dec),
-                  "m2_sweep:", sweep, "pattern:", pattern)
+            pattern = m1_confirmation(df_m1, zone_type, zone_lo, zone_hi) if sweep else None
+            print(pair, "m5_sweep:", sweep, "m1_pattern:", pattern)
 
-            if sweep and pattern and inside:
-                key = f"go-{symbol}-{zone['type']}-{today}-{now_lagos().hour}-{ten_min_bucket}"
+            if sweep and pattern:
+                key = f"go-{pair}-{zone_type}-{today}-{now.hour}-{ten_min_bucket}"
                 if state.get(key):
                     continue
                 state[key] = True
-
-                expiry = now_lagos() + timedelta(minutes=5)
+                expiry = now + timedelta(minutes=5)
                 pending = state.get("_pending", [])
                 pending.append({
-                    "symbol": symbol,
-                    "ticker": ticker,
-                    "direction": direction,
-                    "entry": price,
-                    "expiry": expiry.isoformat(),
-                    "dec": dec,
+                    "pair": pair, "symbol": symbol, "direction": direction,
+                    "entry": price, "expiry": expiry.isoformat(), "dec": dec,
                 })
                 state["_pending"] = pending
 
-                msg = (
-                    f"{dot} GO {direction} {symbol}\n"
-                    f"Price: {price:.{dec}f}\n"
-                    f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
-                    f"Pattern: {pattern}\n"
-                    f"Sweep: M2 confirmed\n"
-                    f"Expiry: 5 minutes ({expiry.strftime('%H:%M')})\n"
-                    f"Time: {now_lagos().strftime('%H:%M')}"
-                )
-                send_chart(
-                    symbol, df_m1, zone_lo, zone_hi, msg,
-                    voice_text=f"Go {direction} {symbol}. {pattern}. Expiry 5 minutes."
-                )
+                time_txt = now.strftime("%I:%M:%S %p WAT - %a, %d %b %Y")
+                msg = (f"🚀 <b>{dot} GO TRADE - {pair} {direction}</b>\n"
+                       f"⏰ <b>Triggered: {time_txt}</b>\n\n"
+                       f"Price: {price:.{dec}f}\nZone: {zone_text}\n"
+                       f"Confluence: {tfs}\n"
+                       f"M5 Sweep: YES ✅\nM1: {pattern} ✅\n"
+                       f"Expiry: 5 minutes ({expiry.strftime('%H:%M')})")
+                buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
+                if buf is not None:
+                    send_photo(buf, msg)
+                else:
+                    send_text(msg)
+                send_voice_alert(f"GO TRADE, {pair}, {direction}")
                 continue
 
-            if sweep and inside:
-                key = f"sweep-{symbol}-{zone['type']}-{hour}"
-                if not state.get(key):
-                    state[key] = True
-                    msg = (
-                        f"{dot} SWEEP {symbol} ({direction} setup)\n"
-                        f"Price: {price:.{dec}f}\n"
-                        f"Zone: {zone_lo:.{dec}f} - {zone_hi:.{dec}f}\n"
-                        f"M2 sweep confirmed, watch M1 for Base + Engulfing\n"
-                        f"Time: {now_lagos().strftime('%H:%M')}"
-                    )
-                    send_chart(symbol, df_m1, zone_lo, zone_hi, msg)
+            if sweep:
+                key = f"sweep-{pair}-{zone_type}-{hour_key}"
+                if state.get(key):
+                    continue
+                state[key] = True
+                msg = (f"⚡ <b>{dot} SWEEP - {pair} ({direction} setup)</b>\n\n"
+                       f"Price: {price:.{dec}f}\nZone: {zone_text}\n"
+                       f"Confluence: {tfs}\n"
+                       f"M5 Sweep: YES ✅\n"
+                       f"Waiting for M1 direction + strong pattern...")
+                buf = make_chart(df_m15, pair, zone_text, price, zone_lo, zone_hi)
+                if buf is not None:
+                    send_photo(buf, msg)
+                else:
+                    send_text(msg)
                 continue
 
         except Exception as e:
-            print(symbol, "error:", e)
+            print(pair, "error:", e)
+            continue
 
     save_state(state)
+    print("Done.")
 
 if __name__ == "__main__":
-    run_once()
+    main()
