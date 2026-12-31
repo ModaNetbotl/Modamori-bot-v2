@@ -156,6 +156,12 @@ def swing_levels(df, tf_name):
             levels.append((float(highs[i]), "RESISTANCE", tf_name))
     return levels
 
+def make_zone(group, zone_type):
+    order = ["M30", "M15", "M5", "M1"]
+    tfs = [t for t in order if t in {g[2] for g in group}]
+    return {"type": zone_type, "lo": min(g[0] for g in group),
+            "hi": max(g[0] for g in group), "tfs": tfs, "count": len(group)}
+
 def build_zones(all_levels):
     zones = []
     for zone_type in ("SUPPORT", "RESISTANCE"):
@@ -170,12 +176,6 @@ def build_zones(all_levels):
         if group:
             zones.append(make_zone(group, zone_type))
     return [z for z in zones if len(z["tfs"]) >= 2]
-
-def make_zone(group, zone_type):
-    order = ["M30", "M15", "M5", "M1"]
-    tfs = [t for t in order if t in {g[2] for g in group}]
-    return {"type": zone_type, "lo": min(g[0] for g in group),
-            "hi": max(g[0] for g in group), "tfs": tfs, "count": len(group)}
 
 def nearest_zone(zones, price):
     best, best_dist = None, None
@@ -232,7 +232,7 @@ def check_pending(state):
         if now_lagos() < expiry:
             still.append(trade)
             continue
-                ticker = trade.get("ticker") or SYMBOLS.get(trade.get("symbol"))
+        ticker = trade.get("ticker") or SYMBOLS.get(trade.get("symbol"))
         if not ticker:
             continue
         df = fetch(ticker, "1d", "1m")
