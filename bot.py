@@ -140,28 +140,37 @@ def find_confluence(all_levels, tol_pct=0.15):
     return zones
 
 def make_chart(df, pair, zone_text, price, zone_lo, zone_hi):
-    d = df.tail(60).copy()
+    d = df.tail(60).copy().reset_index(drop=True)
     buf = io.BytesIO()
     try:
         fig, ax = plt.subplots(figsize=(10, 5))
-        ax.set_facecolor("#111111")
-        fig.patch.set_facecolor("#111111")
-        for idx, row in d.iterrows():
+        fig.patch.set_facecolor("white")
+        ax.set_facecolor("white")
+
+        # Orange confluence zone
+        ax.axhspan(zone_lo, zone_hi, color="orange", alpha=0.35, zorder=0)
+        ax.axhline(zone_lo, color="darkorange", linewidth=1)
+        ax.axhline(zone_hi, color="darkorange", linewidth=1)
+
+        for i, row in d.iterrows():
             o, c = float(row["Open"]), float(row["Close"])
             h, l = float(row["High"]), float(row["Low"])
-            color = "#26a69a" if c >= o else "#ef5350"
-            ax.plot([idx, idx], [l, h], color=color, linewidth=1)
-            ax.plot([idx, idx], [o, c], color=color, linewidth=4)
-        ax.axhspan(zone_lo, zone_hi, color="#FFD700", alpha=0.18)
-        ax.axhline(zone_lo, color="#FFD700", linestyle="--", linewidth=1.5)
-        ax.axhline(zone_hi, color="#FFD700", linestyle="--", linewidth=1.5)
-        ax.axhline(price, color="#00BFFF", linestyle=":", linewidth=1)
-        ax.set_title(pair + " M15 - " + zone_text, color="white", fontsize=12)
-        ax.tick_params(colors="white", labelsize=8)
-        ax.grid(True, alpha=0.2)
-        fig.autofmt_xdate()
+            color = "green" if c >= o else "red"
+            ax.plot([i, i], [l, h], color=color, linewidth=1, zorder=2)
+            bottom = min(o, c)
+            height = max(abs(c - o), (zone_hi - zone_lo) * 0.02)
+            ax.add_patch(plt.Rectangle((i - 0.3, bottom), 0.6, height,
+                                       facecolor=color, edgecolor=color, zorder=3))
+
+        ax.axhline(price, color="blue", linestyle=":", linewidth=1)
+
+        now_txt = datetime.now(TIMEZONE).strftime("%H:%M")
+        ax.set_title(f"{pair} M1 {now_txt}", color="black", fontsize=11)
+        ax.tick_params(colors="black", labelsize=8)
+        ax.grid(True, alpha=0.25)
+        ax.set_xlim(-1, len(d))
         plt.tight_layout()
-        plt.savefig(buf, format="png", dpi=120, facecolor=fig.get_facecolor())
+        plt.savefig(buf, format="png", dpi=120, facecolor="white")
         plt.close(fig)
         buf.seek(0)
     except Exception as e:
