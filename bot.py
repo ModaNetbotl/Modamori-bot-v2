@@ -38,8 +38,11 @@ SYMBOLS = {
     "GBP/JPY": "GBPJPY=X",
 }
 
-def now_lagos():
-    return datetime.now(TZ)
+def now = now_lagos()
+
+if now.weekday() >= 5 or not (8 <= now.hour < 22):
+    print("Outside operating schedule - skip new signals")
+    return
 
 def load_state():
     if os.path.exists(STATE_FILE):
